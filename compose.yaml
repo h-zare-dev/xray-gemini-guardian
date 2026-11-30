@@ -1,8 +1,7 @@
 services:
   guardian:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    # Production pulls the image published by GitHub Actions; never builds on VPS.
+    image: ${GUARDIAN_IMAGE:-ghcr.io/h-zare-dev/xray-gemini-guardian:main}
     container_name: xray-gemini-guardian
     restart: unless-stopped
     env_file: .env

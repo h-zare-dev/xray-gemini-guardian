@@ -12,3 +12,7 @@ reports/
 *.sqlite3-wal
 *.png
 *.log
+backup/
+backups/
+*.tar.gz
+*.tgz

@@ -2,6 +2,7 @@
 FROM ghcr.io/xtls/xray-core:26.3.27 AS xray
 
 FROM python:3.12-bookworm
+LABEL org.opencontainers.image.source="https://github.com/h-zare-dev/xray-gemini-guardian"
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

@@ -1,0 +1,9 @@
+# Development only: use with -f compose.yaml -f compose.local.yaml.
+# The production compose.yaml never builds an image on the server.
+services:
+  guardian:
+    image: xray-gemini-guardian:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    pull_policy: build

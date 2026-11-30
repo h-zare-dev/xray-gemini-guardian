@@ -54,7 +54,7 @@
 | 📬 گزارش لحظه‌ای هر پورت | موفقیت یا خطای **هر پورت** بلافاصله پس از پایان همان تست اطلاع داده می‌شود |
 | 🛑 تشخیص خطای حساب | جداسازی محدودیت Google/ورود مجدد از مسدودبودن منطقه یا خرابی شبکه |
 | ⏱ زمان‌بندی اختیاری | اجرای دوره‌ای قابل فعال‌سازی از ربات؛ پیش‌فرض خاموش |
-| 🐳 Docker-only | Xray، Chrome، Playwright، Xvfb، noVNC و ربات در یک image |
+| 🐳 Docker-only | Xray، Chrome، Playwright، Xvfb، noVNC و ربات در یک image آماده از GHCR؛ بدون build روی VPS |
 
 <a id="architecture"></a>
 
@@ -96,9 +96,9 @@ flowchart TD
 | یک لینک VLESS فعال یا سابسکریپشن مناسب | لازم برای تست |
 | خروجی اینترنت سرور به Telegram و Google | لازم |
 | RAM حدود ۴ GB یا بیشتر | پیشنهاد عملی برای اجرای Chrome |
-| نصب Python / Chrome / Xray روی میزبان | **لازم نیست** |
+| نصب Python / Chrome / Xray یا Git روی میزبان | **لازم نیست** |
 
-اولین build اینترنت و فضای دیسک کافی برای دریافت imageها و Chrome می‌خواهد. حجم و زمان ساخت بسته به شبکه و سرور متفاوت است.
+در نصب تولیدی، Docker image کامل از GitHub Container Registry دانلود می‌شود و Chrome و Xray داخل همان image هستند. اولین pull ممکن است حجیم باشد، اما هیچ build روی VPS انجام نمی‌شود.
 
 <a id="install-docker"></a>
 
@@ -115,7 +115,7 @@ docker compose version
 
 ```bash
 sudo apt update
-sudo apt install -y ca-certificates curl git
+sudo apt install -y ca-certificates curl
 sudo install -m 0755 -d /etc/apt/keyrings
 sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
 sudo chmod a+r /etc/apt/keyrings/docker.asc
@@ -200,22 +200,21 @@ docker compose up -d --force-recreate guardian
 
 <a id="deployment"></a>
 
-## 3. دانلود و اجرای پروژه
+## 3. نصب تولیدی از GHCR (بدون سورس و Build روی سرور)
 
-روی سروری که Docker دارد:
-
-```bash
-git clone https://github.com/h-zare-dev/xray-gemini-guardian.git
-cd xray-gemini-guardian
-```
-
-فایل تنظیمات اولیه را بسازید:
+پس از اولین انتشار image در GitHub Actions، از نشست root سروری که Docker دارد، فقط فایل Compose و نمونه ENV را دانلود کنید. مسیر استاندارد نصب `/opt/xray-gemini-guardian` است:
 
 ```bash
+install -d -m 700 /opt/xray-gemini-guardian
+cd /opt/xray-gemini-guardian
+curl -fsSLo compose.yaml https://raw.githubusercontent.com/h-zare-dev/xray-gemini-guardian/main/compose.yaml
+curl -fsSLo .env.example https://raw.githubusercontent.com/h-zare-dev/xray-gemini-guardian/main/.env.example
 cp .env.example .env
 chmod 600 .env
 nano .env
 ```
+
+> **اولین انتشار:** GitHub Actions بعد از تست موفق روی شاخه `main` image را در `ghcr.io/h-zare-dev/xray-gemini-guardian:main` منتشر می‌کند. اگر package در GitHub ابتدا Private باشد، مالک باید آن را از تنظیمات Package به **Public** تغییر دهد تا VPS بدون توکن بتواند pull کند. در غیر این صورت باید Docker را روی سرور با حسابی دارای مجوز `read:packages` احراز هویت کنید. توکن را داخل Compose یا این مخزن ذخیره نکنید.
 
 فقط **توکن و لیست ادمین‌ها** لازم‌اند:
 
@@ -230,7 +229,8 @@ TELEGRAM_ADMIN_IDS=YOUR_NUMERIC_USER_ID,SECOND_ADMIN_NUMERIC_ID
 
 ```bash
 docker compose config --quiet
-docker compose up -d --build
+docker compose pull guardian
+docker compose up -d --no-build guardian
 docker compose ps
 docker compose logs --tail=100 guardian
 ```
@@ -248,7 +248,7 @@ docker compose start guardian        # شروع مجدد
 ```
 
 > [!WARNING]
-> اگر تست همه پورت‌ها در حال اجراست، وسط کار `restart` یا `up -d --build` نزنید؛ اجرای در حال انجام قطع می‌شود. برای تغییر تنظیمات معمولاً **نیازی به ری‌استارت** نیست.
+> اگر تست همه پورت‌ها در حال اجراست، وسط کار `restart` یا `up -d` نزنید؛ اجرای در حال انجام قطع می‌شود. برای تغییر تنظیمات معمولاً **نیازی به ری‌استارت** نیست.
 
 <a id="first-run"></a>
 
@@ -473,23 +473,44 @@ Guardian برای هر پورت از **همان مقصد و UUID لینک VLESS*
 ### بررسی وضعیت
 
 ```bash
-cd xray-gemini-guardian
+cd /opt/xray-gemini-guardian
 docker compose ps
 docker compose logs --tail=100 guardian
 ```
 
-### آپدیت از GitHub
+### آپدیت image از GHCR
 
 **ابتدا تست‌های فعال را تمام یا متوقف کنید.** سپس:
 
 ```bash
-cd xray-gemini-guardian
-git pull --ff-only
-docker compose up -d --build
+cd /opt/xray-gemini-guardian
+docker compose pull guardian
+docker compose up -d --no-build guardian
 docker compose ps
 ```
 
-آپدیت معمولی فایل‌های `.env` و volume را پاک نمی‌کند. چون کد فعلاً از همان repository ساخته می‌شود، لازم نیست Xray یا Chrome را دستی روی میزبان ارتقا دهید.
+فقط image دانلود و کانتینر در صورت تغییر نسخه بازسازی می‌شود؛ هیچ سورس‌کد یا ابزار build روی VPS لازم نیست. فایل `.env` و volume (دیتابیس، پروفایل Google، گزارش‌ها) حفظ می‌شوند. به‌روزرسانی **دستی** است؛ GitHub Actions هیچ SSH یا Auto Deploy روی VPS اجرا نمی‌کند.
+
+برای انتخاب نسخه مشخص یا بازگشت به نسخه قبلی، در `.env` می‌توانید `GUARDIAN_IMAGE=ghcr.io/h-zare-dev/xray-gemini-guardian:sha-FULL_COMMIT_SHA` تنظیم کنید و همان دو دستور pull/up را اجرا کنید. تگ‌های `sha-` در هر انتشار `main` ساخته می‌شوند. این مقدار اختیاری است؛ پیش‌فرض تگ `main` است.
+
+اگر ساختار Compose در GitHub تغییر کرد، **پس از بررسی Diff و تهیه بکاپ**، فایل `compose.yaml` را نیز از آدرس مرحله نصب به‌روزرسانی کنید.
+
+### انتقال از نصب قدیمی build-from-source
+
+برای سروری که از قبل با Git Clone و Docker build اجرا می‌شود، **همان مسیر قبلی** و نام پروژه Compose را حفظ کنید تا Volume فعلی عوض نشود. بعد از انتشار موفق GHCR و پایان تست‌های فعال:
+
+```bash
+cd /opt/xray-gemini-guardian
+docker image tag xray-gemini-guardian-guardian:latest xray-gemini-guardian:pre-ghcr-backup
+curl -fsSLo compose.yaml https://raw.githubusercontent.com/h-zare-dev/xray-gemini-guardian/main/compose.yaml
+docker compose config --quiet
+docker compose pull guardian
+docker compose up -d --no-build guardian
+docker compose ps
+docker compose logs --tail=50 guardian
+```
+
+ایمیج قدیمی برای Rollback موقت نگه داشته می‌شود. **تا وقتی ربات تلگرام، تاریخچه و Chrome تست نشده‌اند، سورس قدیمی، image قبلی و بکاپ را حذف نکنید.** پس از تأیید می‌توانید فقط `compose.yaml` و `.env` را در مسیر نصب نگه دارید و فایل‌های Git/سورس را پاک‌سازی کنید؛ Docker Volume را حذف نکنید.
 
 ### بکاپ داده‌های مهم
 
@@ -498,11 +519,11 @@ Volume شامل دیتابیس، لینک‌های VLESS و اشتراک‌ها�
 پس از اتمام تست، برای بکاپ سازگار از فایل‌های دیتابیس، موقتاً کانتینر را متوقف کنید:
 
 ```bash
-cd xray-gemini-guardian
+cd /opt/xray-gemini-guardian
 docker compose stop guardian
-mkdir -p backup
-docker cp xray-gemini-guardian:/data ./backup/guardian-data
-chmod -R go-rwx backup
+install -d -m 700 /opt/backups/xray-gemini-guardian
+docker cp xray-gemini-guardian:/data /opt/backups/xray-gemini-guardian/guardian-data-backup
+chmod -R go-rwx /opt/backups/xray-gemini-guardian/guardian-data-backup
 docker compose start guardian
 ```
 
@@ -615,7 +636,8 @@ guardian/
   manager.py      اجرای ترتیبی، توقف و گزارش‌دهی
 legacy/src/       کد اصلی پروژه دسکتاپ برای استفاده مجدد
 docker/           اسکریپت راه‌اندازی Xvfb و noVNC
-compose.yaml      اجرای Docker و volume پایدار
+compose.yaml      استقرار Production با image آماده GHCR و volume پایدار
+compose.local.yaml  build محلی برای توسعه‌دهنده (اختیاری)
 Dockerfile        بسته‌بندی Chrome، Xray و برنامه
 tests/            تست‌های خودکار Python
 ```
@@ -627,7 +649,16 @@ python -m compileall -q guardian legacy/src tests
 python -m unittest discover -s tests -v
 ```
 
-GitHub Actions روی هر push/PR تست‌های Python، import ربات و **Docker build** را بررسی می‌کند. [وضعیت آخرین Workflow](https://github.com/h-zare-dev/xray-gemini-guardian/actions/workflows/tests.yml).
+برای build محلی در محیط **توسعه** (نه روی VPS تولیدی):
+
+```bash
+git clone https://github.com/h-zare-dev/xray-gemini-guardian.git
+cd xray-gemini-guardian
+cp .env.example .env
+docker compose -f compose.yaml -f compose.local.yaml up -d --build guardian
+```
+
+GitHub Actions روی Push و PR فقط تست‌های Python و صحت Compose تولیدی را بررسی می‌کند؛ **بعد از Push به `main` و موفقیت تست‌ها** یک build در GitHub انجام و به GHCR با دو تگ `main` و `sha-FULL_COMMIT_SHA` منتشر می‌شود. [وضعیت Workflow](https://github.com/h-zare-dev/xray-gemini-guardian/actions/workflows/tests.yml).
 
 <a id="faq"></a>
 
