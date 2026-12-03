@@ -64,7 +64,8 @@ def progress_message(index: int, target, result, counts: Counter, total: int) ->
     ok, blocked, review = (counts[k] for k in ("ok", "blocked", "review"))
     pct = round(index * 100 / total) if total else 0
     icon = STATUS_ICON.get(result.status, "🔎")
-    name = str(target.name)[:42]
+    source = getattr(target, "source_name", "")
+    name = (f"{source} | {target.name}" if source and source != target.name else str(target.name))[:120]
     detail = str(result.detail).replace("\n", " ")[:130]
     return (
         f"{icon} [{index}/{total} | {pct}%] پورت {target.port}\n"
@@ -78,12 +79,22 @@ def progress_message(index: int, target, result, counts: Counter, total: int) ->
 
 def full_report_chunks(rows: list[dict], max_chars: int = 3000) -> list[str]:
     """Every planned port appears exactly once, including untested ports."""
-    lines = [
-        f"{idx:03d}. {STATUS_ICON.get(row['status'], '🔎')} "
-        f"{row['port']} — {row['status']} "
-        f"(تلاش {row.get('attempts', 0)})"
-        for idx, row in enumerate(rows, 1)
-    ]
+    lines = []
+    previous = None
+    for idx, row in enumerate(rows, 1):
+        key = row.get("source_key", "")
+        label = row.get("source_name", "")
+        if key and key != previous:
+            icon = "🔗" if key.startswith("v") else "📡"
+            lines.append(f"{icon} {label} ({key})")
+        previous = key
+        node = f" | {row['name']}" if key.startswith("s") else ""
+        lines.append(
+            f"{idx:03d}. {STATUS_ICON.get(row['status'], '🔎')} "
+            f"{row['port']} — {row['status']}{node} "
+            f"(تلاش {row.get('attempts', 0)})"
+            + (f" | {label}" if key else "")
+        )
     chunks = []
     current = []
     size = 0

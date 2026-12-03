@@ -7,13 +7,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import DATABASE, DEFAULT_SETTINGS
+from .profiles import ProfileStore
 
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-class Store:
+class Store(ProfileStore):
     def __init__(self, path: Path = DATABASE):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -65,6 +66,7 @@ class Store:
             """)
             for key, value in DEFAULT_SETTINGS.items():
                 db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)", (key, value))
+            self.migrate_profiles(db)
         os.chmod(self.path, 0o600)
 
     def connect(self):
@@ -123,7 +125,7 @@ class Store:
     def list_subscriptions(self) -> list[dict]:
         with self.connect() as db:
             return [dict(r) for r in db.execute(
-                "SELECT s.id,s.url,s.enabled,s.updated_at,COUNT(t.position) AS nodes "
+                "SELECT s.id,s.url,s.enabled,s.updated_at,s.name,COUNT(t.position) AS nodes "
                 "FROM subscriptions s LEFT JOIN subscription_targets t ON t.subscription_id=s.id "
                 "GROUP BY s.id ORDER BY s.id")]
 
@@ -140,13 +142,14 @@ class Store:
             )
             db.execute("UPDATE subscriptions SET updated_at=? WHERE id=?", (utc_now(), sub_id))
 
-    def cached_targets(self):
+    def cached_targets(self, sub_id=None, include_disabled=False):
         from .sources import Target
         with self.connect() as db:
             rows = db.execute(
                 "SELECT t.name,t.uri,t.port FROM subscription_targets t "
-                "JOIN subscriptions s ON s.id=t.subscription_id WHERE s.enabled=1 "
-                "ORDER BY t.subscription_id,t.position"
+                "JOIN subscriptions s ON s.id=t.subscription_id WHERE (s.enabled=1 OR ?) "
+                "AND (? IS NULL OR s.id=?) ORDER BY t.subscription_id,t.position",
+                (int(include_disabled), sub_id, sub_id)
             ).fetchall()
         return [Target(r["name"], r["uri"], r["port"]) for r in rows]
 
@@ -159,8 +162,10 @@ class Store:
                 if len(entries) != count:
                     raise ValueError("Run target count mismatch")
                 db.executemany(
-                    "INSERT INTO run_targets(run_id,sequence,name,port) VALUES (?,?,?,?)",
-                    [(cursor.lastrowid, idx, t.name, t.port)
+                    "INSERT INTO run_targets(run_id,sequence,name,port,source_key,source_name,source_revision) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    [(cursor.lastrowid, idx, t.name, t.port, getattr(t, "source_key", ""),
+                      getattr(t, "source_name", ""), getattr(t, "source_revision", 0))
                      for idx, t in enumerate(entries, 1)],
                 )
             return cursor.lastrowid
@@ -205,7 +210,7 @@ class Store:
         """Full planned manifest joined to results; legacy runs fall back safely."""
         with self.connect() as db:
             manifest = db.execute(
-                "SELECT t.run_id,t.sequence,t.name,t.port,"
+                "SELECT t.run_id,t.sequence,t.name,t.port,t.source_key,t.source_name,t.source_revision,"
                 " COALESCE(r.status,'NOT_TESTED') AS status,"
                 " COALESCE(r.detail,'Not reached yet') AS detail,"
                 " COALESCE(r.attempts,0) AS attempts,"

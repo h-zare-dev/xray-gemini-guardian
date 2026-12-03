@@ -18,10 +18,9 @@ from telegram.ext import MessageHandler, filters
 from .config import EDITABLE_SETTINGS, REPORT_DIR, bootstrap_credentials, validate_setting
 from .manager import RunManager, STATUS_ICON
 from .reporting import filtered, summary
-from .sources import (fetch_subscription, parse_subscription, ports_from_spec,
-                      safe_source_label, targets_for_run, validate_subscription_url)
+from .sources import fetch_subscription, parse_subscription, validate_subscription_url
+from .profiles import (active_sources, clean_name, parse_ports, sub_name, validate_vless)
 from .storage import Store
-from legacy.src.vless import outbound_from_url
 
 log = logging.getLogger(__name__)
 SETTINGS_KEYS = list(EDITABLE_SETTINGS)
@@ -99,116 +98,217 @@ class GuardianBot:
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self.allowed(update):
             return
+        for key in ("pending", "new_profile", "port_confirmation", "selected", "selection_tag"):
+            context.user_data.pop(key, None)
         await self.home(update)
 
     async def home(self, update: Update):
-        mode = self.store.get("MODE")
-        ports = self.store.list_ports()
+        profiles = self.store.profiles()
         subs = self.store.list_subscriptions()
+        active = [p for p in profiles if p["enabled"]]
         latest = self.store.latest_run()
         running = self.manager.running if self.manager else False
-        text = (
-            "🛡 <b>XRAY GEMINI GUARDIAN</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"⚙️ حالت: <b>{mode.upper()}</b>\n"
-            f"🔌 پورت‌ها: <b>{sum(v for _, v in ports)} فعال / {len(ports)} کل</b>\n"
-            f"🔗 سابسکریپشن‌ها: <b>{len(subs)}</b>\n"
-            f"🧪 آزمون: <b>{'در حال اجرا ⏳' if running else 'آماده ✅'}</b>\n"
-            f"📊 آخرین گزارش: <b>#{latest['id'] if latest else '—'}</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "ملاک قبولی: <b>پاسخ واقعی Gemini Web</b>، نه صرفاً ping."
-        )
-        await self.view(update, text, markup(
-            [("🚀 تست همه خروجی‌ها", "run:all"), ("⏹ توقف", "run:stop")],
-            [("🔌 مدیریت پورت‌ها", "ports:0"), ("🔗 منابع و سابسکریپشن", "sources")],
-            [("⚙️ تنظیمات تست", "settings:0"), ("📊 گزارش‌ها و تصاویر", "reports")],
-            [("🔐 ورود به Google", "login"), ("📡 وضعیت سیستم", "status")],
-        ))
+        await self.view(update,
+            "🛡 <b>XRAY GEMINI GUARDIAN</b>\n━━━━━━━━━━━━━━━━━━━━\n"
+            f"🔗 کانفیگ‌های VLESS: {len(active)} فعال / {len(profiles)} کل\n"
+            f"🔌 پورت‌های فعال: {sum(p['active'] for p in active)}\n"
+            f"📡 سابسکریپشن‌ها: {sum(s['enabled'] for s in subs)} فعال / {len(subs)} کل\n"
+            f"🧪 آزمون: {'در حال اجرا ⏳' if running else 'آماده ✅'}\n"
+            f"📊 آخرین گزارش: #{latest['id'] if latest else '—'}\n"
+            "━━━━━━━━━━━━━━━━━━━━\nملاک قبولی: پاسخ واقعی Gemini Web.",
+            markup([("🧪 تست همه خروجی‌ها", "run:all")],
+                   [("🧪 تست VLESS", "pick:vless:0"), ("🧪 تست Subscription", "pick:subscription:0")],
+                   [("🧪 تست منابع انتخابی", "pick:all:0")],
+                   [("🔗 مدیریت VLESS", "v:list:0"), ("📡 مدیریت Subscription", "s:list:0")],
+                   [("⏹ توقف تست", "run:stop")],
+                   [("📊 گزارش‌ها", "reports"), ("📅 زمان‌بندی", "schedule")],
+                   [("⚙️ تنظیمات", "settings:0"), ("📋 وضعیت سیستم", "status")],
+                   [("🔐 ورود به Google", "login")]))
 
     async def status(self, update: Update):
         latest = self.store.latest_run()
-        mode = self.store.get("MODE")
-        try:
-            count = len(targets_for_run(self.store))
-        except ValueError:
-            count = 0
-        text = (
-            "📡 <b>وضعیت Gemini Guardian</b>\n\n"
-            f"🔹 حالت: {mode}\n"
-            f"🔹 خروجی‌های قابل‌تست: {count}\n"
+        await self.view(update,
+            "📋 <b>وضعیت Gemini Guardian</b>\n\n"
+            f"🔹 منابع فعال: {len(active_sources(self.store))}\n"
             f"🔹 آزمون فعال: {'بله' if self.manager.running else 'خیر'}\n"
             f"🔹 مرورگر ورود: {'باز' if self.manager.login_active else 'بسته'}\n"
             f"🔹 زمان‌بندی: هر {self.store.get('SCHEDULE_MINUTES')} دقیقه (۰ = خاموش)\n"
             f"🔹 آخرین آزمون: {latest['state'] if latest else 'هنوز اجرا نشده'}\n\n"
             "⚠️ مشکل حساب Google نتیجه‌ای درباره سلامت IP نیست.\n"
-            "🔒 هیچ دستور تغییری به Xray یا PasarGuard نود ارسال نمی‌شود."
-        )
-        await self.view(update, text, markup(
-            [("🚀 شروع", "run:all"), ("⏹ توقف", "run:stop")],
-            [("🏠 منوی اصلی", "home")]
-        ))
+            "🔒 هیچ دستور تغییری به Xray یا PasarGuard ارسال نمی‌شود.",
+            markup([("🧪 تست همه خروجی‌ها", "run:all"), ("⏹ توقف تست", "run:stop")],
+                   [("🏠 منوی اصلی", "home")]))
 
-    async def ports(self, update: Update, offset: int):
-        ports = self.store.list_ports()
-        offset = max(0, min(offset, max(0, len(ports) - 1)))
+    @staticmethod
+    def page_rows(items, page, prefix, size=8):
+        last = max(0, (len(items)-1)//size)
+        page = min(max(0, page), last)
+        nav = []
+        if page:
+            nav.append(("◀️ قبلی", f"{prefix}:{page-1}"))
+        nav.append((f"{page+1}/{last+1}", "noop"))
+        if page < last:
+            nav.append(("بعدی ▶️", f"{prefix}:{page+1}"))
+        return items[page*size:(page+1)*size], nav
+
+    async def profile_list(self, update, page=0):
+        items = self.store.profiles()
+        visible, nav = self.page_rows(items, page, "v:list")
+        rows = [[(f"{'🟢' if p['enabled'] else '🔴'} {short(p['name'], 32)} | {p['active']}/{p['total']} پورت",
+                  f"v:view:{p['id']}")] for p in visible]
+        await self.view(update, f"🔗 <b>مدیریت کانفیگ‌های VLESS</b>\nتعداد: {len(items)}",
+                        markup(*rows, nav, [("➕ افزودن کانفیگ", "v:add")],
+                               [("🏠 منوی اصلی", "home")]))
+
+    async def profile_view(self, update, pid):
+        p = self.store.profile(pid)
+        await self.view(update,
+            f"🔗 <b>{html.escape(p['name'])}</b>\n\n"
+            f"{'🟢 فعال' if p['enabled'] else '🔴 غیرفعال'}\n"
+            f"🔑 لینک VLESS: ثبت شده\n🔌 پورت‌ها: {p['active']} فعال / {p['total']} کل",
+            markup([("🧪 تست همه پورت‌ها", f"run:v{pid}")],
+                   [("🧪 تست یک پورت", f"v:test:{pid}")],
+                   [("📋 مشاهده لیست پورت‌ها", f"v:ports:{pid}:0")],
+                   [("➕ افزودن پورت‌ها", f"v:append:{pid}"), ("🔄 جایگزینی پورت‌ها", f"v:replace:{pid}")],
+                   [("🗑 حذف پورت‌ها", f"v:remove:{pid}"), ("🔌 فعال / غیرفعال پورت‌ها", f"v:ports:{pid}:0")],
+                   [("✏️ تغییر نام", f"v:name:{pid}"), ("🔑 تغییر لینک VLESS", f"v:uri:{pid}")],
+                   [("🔴 غیرفعال کردن" if p["enabled"] else "🟢 فعال کردن", f"v:toggle:{pid}")],
+                   [("🗑 حذف کانفیگ", f"v:confirmdelete:{pid}")],
+                   [("🔙 بازگشت", "v:list:0"), ("🏠 منوی اصلی", "home")]))
+
+    async def profile_port_list(self, update, pid, page):
+        p = self.store.profile(pid)
+        ports = self.store.profile_ports(pid)
+        statuses = self.store.latest_port_status(pid, p["revision"])
+        visible, nav = self.page_rows(ports, page, f"v:ports:{pid}")
         rows = []
-        for port, enabled in ports[offset:offset + 8]:
-            rows.append([(f"{'🟢' if enabled else '⚪'} {port}", f"ports:toggle:{port}"),
-                         ("🗑", f"ports:delete:{port}")])
-        page_controls = []
-        if offset > 0:
-            page_controls.append(("◀️ قبلی", f"ports:{max(0, offset - 8)}"))
-        if offset + 8 < len(ports):
-            page_controls.append(("بعدی ▶️", f"ports:{offset + 8}"))
-        if page_controls:
-            rows.append(page_controls)
-        rows.extend([
-            [("➕ افزودن پورت/رنج", "ports:add"), ("✏️ جایگزینی لیست", "ports:replace")],
-            [("🧪 تست یک پورت", "ports:test"), ("🏠 منوی اصلی", "home")],
-        ])
+        for port, enabled in visible:
+            result = STATUS_ICON.get(statuses.get(port), "⚪")
+            row = [(f"{'🟢' if enabled else '🔴'} {port} {result}", f"v:ptoggle:{pid}:{port}:{page}")]
+            if enabled and p["enabled"]:
+                row.append(("🧪 تست", f"run:v{pid}:{port}"))
+            row.append(("🗑", f"v:confirmport:{pid}:{port}:{page}"))
+            rows.append(row)
         await self.view(update,
-            "🔌 <b>مدیریت پورت‌ها</b>\n\n"
-            f"تعداد: {len(ports)} | فعال: {sum(v for _, v in ports)}\n"
-            "روی شماره پورت بزنید تا فعال/غیرفعال شود. 🗑 برای حذف.\n\n"
-            "نمونه ورودی: <code>18881-18890,25001,25003</code>\n"
-            "در حالت VLESS، یک لینک با پورت‌های مختلف تست می‌شود.",
-            markup(*rows))
+            f"📋 <b>لیست پورت‌های {html.escape(p['name'])}</b>\n"
+            f"🔌 {p['active']} فعال / {len(ports)} کل\n"
+            "علامت دوم آخرین نتیجه ثبت‌شده است؛ ⚪ هنوز تست نشده.\n"
+            "روی شماره پورت بزنید تا فعال یا غیرفعال شود.",
+            markup(*rows, nav, [("🧪 تست همه پورت‌ها", f"run:v{pid}")],
+                   [("🧪 تست یک پورت", f"v:test:{pid}")], [("🔙 بازگشت", f"v:view:{pid}")]))
 
-    async def sources(self, update: Update):
-        mode = self.store.get("MODE")
-        subs = self.store.list_subscriptions()
-        has_vless = bool(self.store.get("VLESS_URL"))
-        rows = [
-            [("🔘 VLESS" + (" ✅" if mode == "vless" else ""), "sources:mode:vless"),
-             ("🔘 Subscription" + (" ✅" if mode == "subscription" else ""), "sources:mode:subscription")],
-            [("🔑 تنظیم لینک VLESS", "sources:vless"), ("➕ سابسکریپشن", "sources:add")],
-            [("🔄 به‌روزرسانی منابع", "sources:refresh"), ("📃 فهرست لینک‌ها", "sources:list")],
-            [("🏠 منوی اصلی", "home")],
-        ]
+    async def subscription_list(self, update, page=0):
+        items = self.store.list_subscriptions()
+        visible, nav = self.page_rows(items, page, "s:list")
+        rows = [[(f"{'🟢' if s['enabled'] else '🔴'} {short(sub_name(s), 32)} | {s['nodes']}",
+                  f"s:view:{s['id']}")] for s in visible]
+        await self.view(update, f"📡 <b>مدیریت Subscription</b>\nتعداد: {len(items)}\n"
+                        "پورت‌ها از خود کانفیگ‌های اشتراک خوانده می‌شوند.",
+                        markup(*rows, nav, [("➕ افزودن لینک اشتراک", "s:add")],
+                               [("🔄 تازه‌سازی همه اشتراک‌های فعال", "s:refreshall")],
+                               [("🏠 منوی اصلی", "home")]))
+
+    def subscription(self, sid):
+        sub = next((s for s in self.store.list_subscriptions() if s["id"] == sid), None)
+        if sub is None:
+            raise ValueError("اشتراک پیدا نشد.")
+        return sub
+
+    async def subscription_view(self, update, sid):
+        s = self.subscription(sid)
         await self.view(update,
-            "🔗 <b>منابع تست</b>\n\n"
-            f"حالت انتخابی: <b>{mode}</b>\n"
-            f"VLESS: <b>{'ثبت شده ✅' if has_vless else 'ثبت نشده ❌'}</b>\n"
-            f"اشتراک‌ها: <b>{len(subs)}</b>\n"
-            "لینک‌های حساس در پنل نمایش داده نمی‌شوند.\n"
-            "در حالت Subscription، هر VLESS ذخیره‌شده پورت خودش را دارد.\n"
-            "💡 سابسکریپشن را بعد از افزودن Refresh کنید.",
-            markup(*rows))
+            f"📡 <b>{html.escape(sub_name(s))}</b>\n"
+            f"{'🟢 فعال' if s['enabled'] else '🔴 غیرفعال'}\n"
+            f"🔗 کانفیگ‌های ذخیره‌شده: {s['nodes']}\n"
+            f"آخرین تازه‌سازی: {html.escape(s['updated_at'] or '—')}\n"
+            "لینک حساس در پنل نمایش داده نمی‌شود.",
+            markup([("🧪 تست این Subscription", f"run:s{sid}")],
+                   [("📋 مشاهده کانفیگ‌های اشتراک", f"s:nodes:{sid}:0")],
+                   [("🔄 تازه‌سازی", f"s:refresh:{sid}"), ("✏️ تغییر نام", f"s:name:{sid}")],
+                   [("🔴 غیرفعال کردن" if s["enabled"] else "🟢 فعال کردن", f"s:toggle:{sid}")],
+                   [("🗑 حذف اشتراک", f"s:confirmdelete:{sid}")],
+                   [("🔙 بازگشت", "s:list:0"), ("🏠 منوی اصلی", "home")]))
 
-    async def subscriptions(self, update: Update):
-        subs = self.store.list_subscriptions()
+    async def subscription_nodes(self, update, sid, page):
+        s = self.subscription(sid)
+        nodes = self.store.cached_targets(sid, include_disabled=True)
+        visible, nav = self.page_rows(nodes, page, f"s:nodes:{sid}")
+        lines = "\n".join(f"🔗 {html.escape(short(t.name, 65))} | {t.port}" for t in visible)
+        await self.view(update, f"📋 <b>{html.escape(sub_name(s))}</b>\n"
+                        f"تعداد: {len(nodes)}\n\n" + (lines or "هنوز کانفیگی ذخیره نشده است."),
+                        markup(nav, [("🔄 تازه‌سازی", f"s:refresh:{sid}")],
+                               [("🧪 تست این Subscription", f"run:s{sid}")],
+                               [("🔙 بازگشت", f"s:view:{sid}")]))
+
+    async def refresh_subscriptions(self, update, subs):
+        await update.effective_chat.send_message("🔄 در حال تازه‌سازی اشتراک‌ها…")
+        lines = []
+        for s in subs:
+            try:
+                raw = await asyncio.to_thread(fetch_subscription, s["url"])
+                nodes, skipped = parse_subscription(raw)
+                if not nodes:
+                    raise ValueError()
+                self.store.save_subscription_targets(s["id"], nodes)
+                lines.append(f"✅ {sub_name(s)}: {len(nodes)} کانفیگ؛ ردشده: {skipped}")
+            except Exception:
+                lines.append(f"⚠️ {sub_name(s)}: تازه‌سازی ناموفق؛ کش قبلی حفظ شد.")
+        for i in range(0, len(lines), 10):
+            await update.effective_chat.send_message("\n".join(lines[i:i+10]))
+        if not lines:
+            await update.effective_chat.send_message("اشتراک فعالی وجود ندارد.")
+
+    async def picker(self, update, context, scope, page, scheduled=False):
+        items = list(active_sources(self.store).items())
+        if scope == "vless":
+            items = [(key, name) for key, name in items if key.startswith("v")]
+        elif scope == "subscription":
+            items = [(key, name) for key, name in items if key.startswith("s")]
+        selected = context.user_data.get("selected", [])
+        prefix = ("spick" if scheduled else "pick") + ":" + scope
+        visible, nav = self.page_rows(items, page, prefix)
         rows = []
-        for sub in subs[:20]:
-            label = short(safe_source_label(sub["url"]), 24)
-            rows.append([(f"🔗 #{sub['id']} {label} ({sub['nodes']})", "noop"),
-                         ("🗑", f"sources:confirmdelete:{sub['id']}")])
-        rows.extend([[("🔄 Refresh", "sources:refresh"), ("➕ افزودن", "sources:add")],
-                     [("🔙 برگشت", "sources")]])
+        for key, name in visible:
+            icon = "🔗" if key.startswith("v") else "📡"
+            label = f"{'☑️' if key in selected else '⬜'} {icon} {short(name, 30)}"
+            row = [(label, f"choose:{scope}:{key}:{page}:{int(scheduled)}")]
+            if not scheduled:
+                row.append(("🧪 تست", f"run:{key}"))
+            rows.append(row)
+        if scheduled:
+            rows.append([("📅 انتخاب همه VLESS", "schedule:set:vless"),
+                         ("📅 انتخاب همه Subscription", "schedule:set:subscription")])
+            rows.append([("📅 انتخاب هر دو بخش", "schedule:set:all")])
+            rows.append([("✅ ذخیره انتخاب‌ها", "schedule:selected")])
+        else:
+            rows.append([("🧪 تست همه این بخش", f"run:{scope}")])
+            rows.append([("🧪 تست موارد انتخاب‌شده", "run:selected")])
+        rows.extend([nav, [("🔄 پاک کردن انتخاب‌ها", f"clear:{scope}:{int(scheduled)}")],
+                     [("🔙 بازگشت", "schedule" if scheduled else "home")]])
         await self.view(update,
-            "📃 <b>سابسکریپشن‌ها</b>\n"
-            "تعداد روبه‌روی هر لینک، نود VLESS قابل‌تستِ کش‌شده است.\n"
-            "برای امنیت، فقط دامنه و بخشی از مسیر نشان داده می‌شود.",
+            f"{'📅' if scheduled else '🧪'} <b>انتخاب منابع</b>\n"
+            f"تعداد انتخاب‌شده: {len(selected)}\nبرای انتخاب چند مورد روی نام‌ها بزنید.",
             markup(*rows))
+
+    async def schedule(self, update):
+        scope = self.store.schedule_scope()
+        names = active_sources(self.store)
+        title = {"all": "همه VLESS و Subscription", "vless": "همه VLESS",
+                 "subscription": "همه Subscription"}.get(scope)
+        if title is None:
+            title = "، ".join(names.get(k, f"{k} (حذف/غیرفعال)") for k in scope.split(","))
+        await self.view(update, "📅 <b>زمان‌بندی</b>\n\n"
+                        f"فاصله اجرا: {self.store.get('SCHEDULE_MINUTES')} دقیقه (۰ = خاموش)\n"
+                        f"منابع: {html.escape(short(title, 500))}",
+                        markup([("✏️ تغییر فاصله اجرا", "settings:edit:SCHEDULE_MINUTES")],
+                               [("📅 انتخاب منابع", "spick:all:0")],
+                               [("🏠 منوی اصلی", "home")]))
+
+    async def start_scope(self, update, scope, port=None):
+        await update.effective_chat.send_message("🧪 در حال آماده‌سازی خروجی‌های انتخاب‌شده…")
+        _, message = await asyncio.to_thread(self.manager.start, scope=scope, port=port)
+        await update.effective_chat.send_message(message)
+        return await self.home(update)
 
     async def settings(self, update: Update, page: int):
         page = max(0, min(page, (len(SETTINGS_KEYS) - 1) // 6))
@@ -251,25 +351,32 @@ class GuardianBot:
                             markup([("🏠 منوی اصلی", "home")]))
             return
         results = self.store.run_entries(run["id"])
-        stats = summary(run, results)
+        status_group, _, source = group.partition("~")
+        subset = [r for r in results if (r.get("source_key") or "legacy") == source] if source else results
+        stats = summary({"total": len(subset)} if source else run, subset)
         try:
-            selected = filtered(results, group)
+            selected = filtered(subset, status_group)
         except ValueError:
             group, selected = "all", results
+            source = ""
+            stats = summary(run, results)
+        suffix = "~" + source if source else ""
         per_page = 12
         last_page = max(0, (len(selected) - 1) // per_page)
         page = max(0, min(page, last_page))
         visible = selected[page * per_page:(page + 1) * per_page]
         sample = "\n".join(
             f"{STATUS_ICON.get(r['status'],'🔎')} "
+            f"{html.escape(short(r.get('source_name') or 'گزارش قبلی', 48))} | "
             f"<code>{r['port']}</code> {html.escape(r['status'])} "
+            f"{html.escape(short(r['name'], 55)) + ' | ' if r.get('source_key', '').startswith('s') else ''}"
             f"(تلاش {r['attempts']})"
             for r in visible
         ) or "در این دسته پورتی وجود ندارد."
         image_rows = []
         for r in visible:
             if r["screenshot"]:
-                image_rows.append((f"📸 {r['port']}",
+                image_rows.append((f"📸 {short(r.get('source_name') or '', 12)} {r['port']}",
                                    f"reports:image:{run['id']}:{r['sequence']}"))
         photos = [image_rows[i:i + 3] for i in range(0, min(len(image_rows), 6), 3)]
         controls = []
@@ -279,12 +386,14 @@ class GuardianBot:
         if page < last_page:
             controls.append(("بعدی ▶️", f"reports:list:{run['id']}:{group}:{page+1}"))
         buttons = [
-            [("📋 همه", f"reports:list:{run['id']}:all:0"),
-             ("✅ سالم", f"reports:list:{run['id']}:ok:0")],
-            [("🚫 منطقه‌ای", f"reports:list:{run['id']}:blocked:0"),
-             ("⚠️ بررسی", f"reports:list:{run['id']}:review:0")],
-            [("⏳ تست‌نشده", f"reports:list:{run['id']}:pending:0")],
+            [("📋 همه", f"reports:list:{run['id']}:all{suffix}:0"),
+             ("✅ سالم", f"reports:list:{run['id']}:ok{suffix}:0")],
+            [("🚫 منطقه‌ای", f"reports:list:{run['id']}:blocked{suffix}:0"),
+             ("⚠️ بررسی", f"reports:list:{run['id']}:review{suffix}:0")],
+            [("⏳ تست‌نشده", f"reports:list:{run['id']}:pending{suffix}:0")],
             controls,
+            [("🔗 فیلتر منبع", f"reports:sources:{run['id']}:0"),
+             ("📋 همه منابع", f"reports:list:{run['id']}:all:0")],
         ] + photos + [
             [("📄 دانلود CSV", f"reports:csv:{run['id']}"),
              ("📚 تاریخچه", "reports:history")],
@@ -298,9 +407,22 @@ class GuardianBot:
             f"🧪 تست‌شده: {stats.done}/{stats.total}\n"
             f"✅ سالم: {stats.ok} | 🚫 منطقه‌ای: {stats.blocked}\n"
             f"⚠️ نیازمند بررسی: {stats.review} | ⏳ باقی: {stats.pending}\n\n"
-            f"<b>فهرست {html.escape(group)} ({len(selected)} مورد):</b>\n"
+            f"منبع: {html.escape(short(subset[0].get('source_name') or 'گزارش قدیمی', 48)) if source and subset else 'همه'}\n"
+            f"<b>فهرست {html.escape(status_group)} ({len(selected)} مورد):</b>\n"
             + sample,
             markup(*buttons))
+
+    async def report_sources(self, update, run_id, page):
+        rows = self.store.run_entries(run_id)
+        names = {}
+        for r in rows:
+            key = r.get("source_key") or "legacy"
+            names.setdefault(key, r.get("source_name") or "گزارش قدیمی")
+        visible, nav = self.page_rows(list(names.items()), page, f"reports:sources:{run_id}")
+        buttons = [[(f"📋 {short(name, 40)} ({key})", f"reports:list:{run_id}:all~{key}:0")]
+                   for key, name in visible]
+        await self.view(update, "📊 <b>فیلتر گزارش بر اساس منبع</b>",
+                        markup(*buttons, nav, [("📋 همه منابع", f"reports:list:{run_id}:all:0")]))
 
     async def history(self, update: Update):
         rows = [[(f"📊 #{r['id']} | {r['state']} | {r['completed']}/{r['total']}",
@@ -315,7 +437,7 @@ class GuardianBot:
             await update.effective_chat.send_message("گزارشی موجود نیست.")
             return
         buffer = io.StringIO()
-        fieldnames = ["sequence", "name", "port", "status", "detail", "attempts", "created_at"]
+        fieldnames = ["sequence", "source_key", "source_name", "name", "port", "status", "detail", "attempts", "created_at"]
         writer = csv.DictWriter(buffer, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(self.store.run_entries(run["id"]))
@@ -331,7 +453,7 @@ class GuardianBot:
         if not run:
             await update.effective_chat.send_message("هنوز تصویری نیست.")
             return
-        images = [r for r in self.store.results(run["id"]) if r["screenshot"]]
+        images = [r for r in self.store.run_entries(run["id"]) if r["screenshot"]]
         if not images:
             await update.effective_chat.send_message("در این گزارش تصویری ذخیره نشده.")
             return
@@ -342,7 +464,7 @@ class GuardianBot:
         try:
             with open(image["screenshot"], "rb") as f:
                 await update.effective_chat.send_photo(
-                    photo=f, caption=f"📸 {image['name']} | {image['status']}")
+                    photo=f, caption=f"📸 {image.get('source_name', '')} | {image['name']} | {image['port']} | {image['status']}")
         except OSError:
             await update.effective_chat.send_message("تصویر روی دیسک پیدا نشد.")
 
@@ -357,6 +479,14 @@ class GuardianBot:
         query = update.callback_query
         action = query.data or ""
         await query.answer()
+        if action != "noop":
+            context.user_data.pop("pending", None)
+            context.user_data.pop("new_profile", None)
+            if not action.startswith("v:apply:"):
+                context.user_data.pop("port_confirmation", None)
+        if action in {"home", "schedule"}:
+            context.user_data.pop("selected", None)
+            context.user_data.pop("selection_tag", None)
         if action == "noop":
             return
         if action == "home":
@@ -373,10 +503,13 @@ class GuardianBot:
             message = await asyncio.to_thread(self.manager.stop_login)
             await update.effective_chat.send_message(message)
             return await self.login(update)
-        if action == "run:all":
-            okay, message = await asyncio.to_thread(self.manager.start)
-            await update.effective_chat.send_message(message)
-            return await self.home(update)
+        if action.startswith(("v:", "s:", "pick:", "spick:", "choose:", "clear:", "schedule:", "run:")) or action == "schedule":
+            if action != "run:stop":
+                try:
+                    return await self.source_button(update, context, action)
+                except (ValueError, OverflowError) as exc:
+                    await update.effective_chat.send_message(f"⚠️ {short(str(exc), 180)}")
+                    return await self.home(update)
         if action == "run:stop":
             message = self.manager.stop()
             await update.effective_chat.send_message(message)
@@ -385,6 +518,9 @@ class GuardianBot:
             return await self.reports(update)
         if action == "reports:history":
             return await self.history(update)
+        if action.startswith("reports:sources:"):
+            _, _, rid, page = action.split(":")
+            return await self.report_sources(update, int(rid), int(page))
         if action.startswith("reports:list:"):
             fields = action.split(":")
             if len(fields) == 5:
@@ -400,64 +536,8 @@ class GuardianBot:
         if action.startswith("reports:image:"):
             _, _, run_id, sequence = action.split(":")
             return await self.send_latest_photo(update, int(run_id), int(sequence))
-        if action.startswith("ports:"):
-            sub = action.split(":")
-            if len(sub) == 2 and sub[1].isdigit():
-                return await self.ports(update, int(sub[1]))
-            if action in ("ports:add", "ports:replace", "ports:remove", "ports:test"):
-                field = action.replace(":", ".")
-                desc = {
-                    "ports:add": "➕ پورت یا رنج را وارد کنید؛ مثال <code>18881-18890,22001</code>",
-                    "ports:replace": "✏️ لیست کامل پورت‌های جدید را وارد کنید؛ این کار جایگزین لیست فعلی می‌شود.",
-                    "ports:remove": "🗑 پورت یا رنج را وارد کنید.",
-                    "ports:test": "🧪 شماره یک پورت فعال را وارد کنید.",
-                }[action]
-                return await self.prompt(update, context, field, desc)
-            if len(sub) == 3 and sub[1] in {"toggle", "delete"}:
-                port = int(sub[2])
-                if sub[1] == "toggle":
-                    self.store.toggle_port(port)
-                else:
-                    self.store.remove_port(port)
-                return await self.ports(update, 0)
-        if action == "sources":
-            return await self.sources(update)
-        if action == "sources:list":
-            return await self.subscriptions(update)
-        if action == "sources:vless":
-            return await self.prompt(update, context, "sources.vless",
-                                     "🔑 لینک کامل <code>vless://</code> را ارسال کنید. "
-                                     "پیام دریافتی تا حد امکان حذف می‌شود.")
-        if action == "sources:add":
-            return await self.prompt(update, context, "sources.add",
-                                     "🔗 لینک HTTP(S) سابسکریپشن را ارسال کنید.")
-        if action.startswith("sources:mode:"):
-            mode = action.rsplit(":", 1)[1]
-            if mode in {"vless", "subscription"}:
-                self.store.set("MODE", mode)
-            return await self.sources(update)
-        if action == "sources:refresh":
-            await update.effective_chat.send_message("🔄 در حال دریافت و اعتبارسنجی سابسکریپشن‌ها…")
-            total, failed = 0, 0
-            for sub in self.store.list_subscriptions():
-                try:
-                    raw = await asyncio.to_thread(fetch_subscription, sub["url"])
-                    targets, skipped = parse_subscription(raw)
-                    self.store.save_subscription_targets(sub["id"], targets)
-                    total += len(targets)
-                except Exception:
-                    failed += 1
-            await update.effective_chat.send_message(
-                f"✅ {total} نود VLESS معتبر ذخیره شد. ⚠️ منابع ناموفق: {failed}")
-            return await self.sources(update)
-        if action.startswith("sources:confirmdelete:"):
-            sub_id = int(action.rsplit(":", 1)[1])
-            return await self.view(update, f"🗑 حذف سابسکریپشن #{sub_id} و فهرست نودهای ذخیره‌شده آن؟",
-                markup([("✅ حذف", f"sources:delete:{sub_id}"),
-                        ("❌ انصراف", "sources:list")]))
-        if action.startswith("sources:delete:"):
-            self.store.remove_subscription(int(action.rsplit(":", 1)[1]))
-            return await self.subscriptions(update)
+        if action.startswith(("ports:", "sources")):
+            return await self.home(update)
         if action.startswith("settings:"):
             sub = action.split(":")
             if len(sub) == 2 and sub[1].isdigit():
@@ -471,68 +551,222 @@ class GuardianBot:
                     f"مقدار فعلی: <code>{html.escape(self.store.get(key))}</code>")
         await query.message.reply_text("دستور ناشناخته؛ /start")
 
+    async def source_button(self, update, context, action):
+        parts = action.split(":")
+        kind = parts[0]
+        if kind in {"pick", "spick"}:
+            scope, page = parts[1], int(parts[2])
+            tag = (kind, scope)
+            if context.user_data.get("selection_tag") != tag:
+                saved = self.store.schedule_scope() if kind == "spick" else ""
+                context.user_data["selected"] = saved.split(",") if saved and saved not in {"all", "vless", "subscription"} else []
+                context.user_data["selection_tag"] = tag
+            return await self.picker(update, context, scope, page, kind == "spick")
+        if kind == "choose":
+            _, scope, key, page, scheduled = parts
+            tag = ("spick" if scheduled == "1" else "pick", scope)
+            if context.user_data.get("selection_tag") != tag:
+                context.user_data["selected"] = []
+                context.user_data["selection_tag"] = tag
+            if key not in active_sources(self.store):
+                raise ValueError("منبع فعال نیست.")
+            selected = context.user_data.setdefault("selected", [])
+            if key in selected:
+                selected.remove(key)
+            else:
+                selected.append(key)
+            return await self.picker(update, context, scope, int(page), scheduled == "1")
+        if kind == "clear":
+            _, scope, scheduled = parts
+            context.user_data["selected"] = []
+            return await self.picker(update, context, scope, 0, scheduled == "1")
+        if kind == "run":
+            scope = parts[1]
+            if scope == "selected":
+                scope = ",".join(context.user_data.get("selected", []))
+                if not scope:
+                    raise ValueError("ابتدا منابع را انتخاب کنید.")
+            port = int(parts[2]) if len(parts) > 2 else None
+            context.user_data.pop("selected", None)
+            context.user_data.pop("selection_tag", None)
+            return await self.start_scope(update, scope, port)
+        if kind == "schedule":
+            if len(parts) == 1:
+                return await self.schedule(update)
+            scope = parts[2] if parts[1] == "set" else ",".join(context.user_data.get("selected", []))
+            if not scope:
+                raise ValueError("ابتدا منابع را انتخاب کنید.")
+            self.store.set_schedule_scope(scope)
+            context.user_data.pop("selected", None)
+            context.user_data.pop("selection_tag", None)
+            return await self.schedule(update)
+        op = parts[1]
+        if kind == "v":
+            if op == "list":
+                return await self.profile_list(update, int(parts[2]))
+            if op == "add":
+                context.user_data.pop("new_profile", None)
+                return await self.prompt(update, context, "v.newname", "✏️ نام کانفیگ جدید را وارد کنید.")
+            pid = int(parts[2])
+            self.store.profile(pid)
+            if op == "view":
+                return await self.profile_view(update, pid)
+            if op == "ports":
+                return await self.profile_port_list(update, pid, int(parts[3]))
+            if op in {"append", "replace", "remove", "test", "name", "uri"}:
+                prompts = {"append": "➕ پورت یا رنج جدید را وارد کنید.",
+                           "replace": "🔄 فهرست کامل پورت‌های جدید را وارد کنید؛ قبل از جایگزینی تأیید گرفته می‌شود.",
+                           "remove": "🗑 پورت یا رنج مورد حذف را وارد کنید.",
+                           "test": "🧪 شماره یک پورت فعال را وارد کنید.",
+                           "name": "✏️ نام جدید کانفیگ را وارد کنید.",
+                           "uri": "🔑 لینک کامل VLESS جدید را وارد کنید."}
+                return await self.prompt(update, context, f"v.{op}.{pid}", prompts[op])
+            if op == "toggle":
+                self.store.edit_profile(pid, op)
+                return await self.profile_view(update, pid)
+            if op == "confirmdelete":
+                return await self.view(update, "🗑 کانفیگ و پورت‌های آن حذف شوند؟ تاریخچه حفظ می‌شود.",
+                    markup([("✅ حذف", f"v:delete:{pid}"), ("❌ انصراف", f"v:view:{pid}")]))
+            if op == "delete":
+                self.store.edit_profile(pid, "delete")
+                return await self.profile_list(update)
+            if op == "confirmport":
+                port, page = map(int, parts[3:5])
+                return await self.view(update, f"🗑 پورت {port} حذف شود؟",
+                    markup([("✅ حذف", f"v:pdelete:{pid}:{port}:{page}"),
+                            ("❌ انصراف", f"v:ports:{pid}:{page}")]))
+            if op in {"ptoggle", "pdelete"}:
+                port, page = map(int, parts[3:5])
+                self.store.edit_profile_ports(pid, "toggle" if op == "ptoggle" else "remove", [port])
+                return await self.profile_port_list(update, pid, page)
+            if op == "apply":
+                token = parts[3]
+                pending = context.user_data.get("port_confirmation")
+                if not pending or pending["pid"] != pid or pending["token"] != token:
+                    raise ValueError("تأیید منقضی شده است.")
+                context.user_data.pop("port_confirmation", None)
+                self.store.edit_profile_ports(pid, pending["op"], pending["ports"], pending["previous"])
+                await update.effective_chat.send_message("✅ فهرست پورت‌ها به‌روز شد.")
+                return await self.profile_view(update, pid)
+        if kind == "s":
+            if op == "list":
+                return await self.subscription_list(update, int(parts[2]))
+            if op == "add":
+                return await self.prompt(update, context, "s.add", "📡 لینک HTTP(S) اشتراک را وارد کنید.")
+            if op == "refreshall":
+                await self.refresh_subscriptions(update, [s for s in self.store.list_subscriptions() if s["enabled"]])
+                return await self.subscription_list(update)
+            sid = int(parts[2])
+            s = self.subscription(sid)
+            if op == "view":
+                return await self.subscription_view(update, sid)
+            if op == "nodes":
+                return await self.subscription_nodes(update, sid, int(parts[3]))
+            if op == "refresh":
+                await self.refresh_subscriptions(update, [s])
+                return await self.subscription_view(update, sid)
+            if op == "name":
+                return await self.prompt(update, context, f"s.name.{sid}", "✏️ نام اشتراک را وارد کنید.")
+            if op == "toggle":
+                self.store.edit_subscription(sid, op)
+                return await self.subscription_view(update, sid)
+            if op == "confirmdelete":
+                return await self.view(update, "🗑 اشتراک حذف شود؟ تاریخچه حفظ می‌شود.",
+                    markup([("✅ حذف", f"s:delete:{sid}"), ("❌ انصراف", f"s:view:{sid}")]))
+            if op == "delete":
+                self.store.remove_subscription(sid)
+                return await self.subscription_list(update)
+        raise ValueError("دستور ناشناخته؛ /start")
+
     async def input(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self.allowed(update):
             return
         pending = context.user_data.get("pending")
         if not pending:
-            await self.home(update)
-            return
+            return await self.home(update)
         value = (update.message.text or "").strip()
-        is_secret = pending in {"sources.vless", "sources.add"}
-        if is_secret:
+        secret = pending in {"v.newuri", "s.add"} or pending.startswith("v.uri.")
+        if secret:
             try:
                 await update.message.delete()
             except Exception:
                 pass
         try:
-            if pending == "ports.add":
-                added = self.store.add_ports(ports_from_spec(value))
-                text = f"✅ {added} پورت جدید اضافه شد."
-            elif pending == "ports.replace":
-                ports = ports_from_spec(value)
-                self.store.replace_ports(ports)
-                text = f"✅ فهرست با {len(ports)} پورت جایگزین شد."
-            elif pending == "ports.remove":
-                ports = ports_from_spec(value)
-                for port in ports:
-                    self.store.remove_port(port)
-                text = f"✅ {len(ports)} پورت از لیست حذف شد (در صورت وجود)."
-            elif pending == "ports.test":
-                port = int(value)
-                targets = [t for t in targets_for_run(self.store) if t.port == port]
-                if not targets:
-                    raise ValueError("پورت فعال و قابل‌تست پیدا نشد.")
-                okay, text = await asyncio.to_thread(self.manager.start, targets[:1])
-            elif pending == "sources.vless":
-                outbound_from_url(value)
-                self.store.set("VLESS_URL", value)
-                text = "✅ لینک VLESS ذخیره شد؛ مقدار حساس در پنل نمایش داده نمی‌شود."
-            elif pending == "sources.add":
+            if pending == "v.newname":
+                context.user_data["new_profile"] = {"name": clean_name(value)}
+                return await self.prompt(update, context, "v.newuri", "🔑 لینک کامل VLESS را وارد کنید.")
+            if pending == "v.newuri":
+                context.user_data["new_profile"]["uri"] = validate_vless(value)
+                return await self.prompt(update, context, "v.newports",
+                    "🔌 فهرست پورت‌ها یا رنج‌ها؛ مثال 2001-2005,21001 یا هر رنج در یک خط.")
+            if pending == "v.newports":
+                data = context.user_data["new_profile"]
+                pid = self.store.create_profile(data["name"], data["uri"], parse_ports(value))
+                context.user_data.pop("new_profile", None)
+                context.user_data.pop("pending", None)
+                await update.effective_chat.send_message("✅ کانفیگ ثبت شد.")
+                return await self.profile_view(update, pid)
+            if pending.startswith("v."):
+                _, op, raw_id = pending.split(".")
+                pid = int(raw_id)
+                self.store.profile(pid)
+                if op in {"replace", "remove"}:
+                    import secrets
+                    ports = parse_ports(value)
+                    token = secrets.token_hex(4)
+                    context.user_data["port_confirmation"] = {"pid": pid, "op": op,
+                        "ports": ports, "previous": self.store.profile_ports(pid), "token": token}
+                    context.user_data.pop("pending", None)
+                    label = "جایگزین" if op == "replace" else "حذف"
+                    return await self.view(update, f"🔄 {len(ports)} پورت {label} شوند؟",
+                        markup([("✅ تأیید", f"v:apply:{pid}:{token}"),
+                                ("❌ انصراف", f"v:view:{pid}")]))
+                if op == "append":
+                    self.store.edit_profile_ports(pid, "add", parse_ports(value))
+                elif op == "test":
+                    port = int(value)
+                    if not 1 <= port <= 65535:
+                        raise ValueError("شماره پورت نامعتبر.")
+                    context.user_data.pop("pending", None)
+                    return await self.start_scope(update, f"v{pid}", port)
+                elif op in {"name", "uri"}:
+                    self.store.edit_profile(pid, op, value)
+                else:
+                    raise ValueError("فرم نامعتبر.")
+                context.user_data.pop("pending", None)
+                await update.effective_chat.send_message("✅ تغییرات ثبت شد.")
+                return await self.profile_view(update, pid)
+            if pending == "s.add":
                 url = await asyncio.to_thread(validate_subscription_url, value)
                 if len(self.store.list_subscriptions()) >= 20:
                     raise ValueError("حداکثر ۲۰ سابسکریپشن مجاز است.")
                 self.store.add_subscription(url)
-                text = "✅ آدرس ثبت شد. اکنون «به‌روزرسانی منابع» را بزنید."
-            elif pending.startswith("settings."):
+                context.user_data.pop("pending", None)
+                return await self.subscription_list(update)
+            if pending.startswith("s.name."):
+                sid = int(pending.split(".")[-1])
+                self.store.edit_subscription(sid, "name", value)
+                context.user_data.pop("pending", None)
+                return await self.subscription_view(update, sid)
+            if pending.startswith("settings."):
                 key = pending.split(".", 1)[1]
                 parsed = validate_setting(key, value)
                 self.store.set(key, parsed)
-                text = f"✅ {EDITABLE_SETTINGS[key][0]} = {parsed}"
-            else:
-                raise ValueError("فرم منقضی شده است.")
+                context.user_data.pop("pending", None)
+                await update.effective_chat.send_message(f"✅ {EDITABLE_SETTINGS[key][0]} = {parsed}")
+                if key == "SCHEDULE_MINUTES":
+                    return await self.schedule(update)
+                return await self.home(update)
+            raise ValueError("فرم منقضی شده است.")
         except (ValueError, OverflowError) as exc:
-            # Do not print untrusted URI content in a Telegram error.
-            await update.effective_chat.send_message(f"⚠️ {short(str(exc), 180)}\nدوباره تلاش کنید یا /cancel.")
-            return
-        context.user_data.pop("pending", None)
-        await update.effective_chat.send_message(text)
-        await self.home(update)
+            text = "لینک نامعتبر است." if secret else short(str(exc), 180)
+            await update.effective_chat.send_message(f"⚠️ {text}\nدوباره تلاش کنید یا /cancel.")
 
     async def cancel(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self.allowed(update):
             return
-        context.user_data.pop("pending", None)
+        for key in ("pending", "new_profile", "port_confirmation", "selected", "selection_tag"):
+            context.user_data.pop(key, None)
         await update.message.reply_text("✅ عملیات لغو شد.")
         await self.home(update)
 

@@ -11,7 +11,7 @@ from pathlib import Path
 from .checker import ACCOUNT_STATES, BrowserChecker
 from .config import REPORT_DIR
 from .reporting import STATUS_ICON, bucket, full_report_chunks, progress_message, summary
-from .sources import targets_for_run
+from .profiles import select_targets
 from .storage import Store
 
 log = logging.getLogger(__name__)
@@ -81,23 +81,26 @@ class RunManager:
         except Exception:
             pass
 
-    def start(self, targets=None) -> tuple[bool, str]:
+    def start(self, targets=None, scope=None, port=None) -> tuple[bool, str]:
         with self._lock:
             if self.login_active:
                 return False, "🔐 ابتدا پنجره ورود به Google را ببندید."
             if self.running:
                 return False, "⏳ یک آزمون در حال اجراست."
+            warnings = []
             try:
-                selected = list(targets) if targets is not None else targets_for_run(self.store)
+                selected = (list(targets) if targets is not None else
+                            select_targets(self.store, scope or self.store.schedule_scope(), port,
+                                           warnings=warnings))
             except ValueError as exc:
                 return False, str(exc)
             if not selected:
                 return False, "هیچ خروجی برای تست انتخاب نشده است."
             self._stop.clear()
-            self._thread = threading.Thread(target=self._run, args=(selected,),
+            self._thread = threading.Thread(target=self._run, args=(selected, warnings),
                                             daemon=True, name="guardian-audit")
             self._thread.start()
-            return True, f"🚀 تست {len(selected)} خروجی شروع شد."
+            return True, f"🧪 تست {len(selected)} خروجی شروع شد."
 
     def stop(self):
         if self.running:
@@ -105,7 +108,7 @@ class RunManager:
             return "⏹ درخواست توقف ثبت شد. تست جاری تکمیل و سپس متوقف می‌شود."
         return "هیچ آزمونی در حال اجرا نیست."
 
-    def _run(self, targets):
+    def _run(self, targets, warnings=()):
         settings = self.store.settings()
         run_id = self.store.begin_run(len(targets), targets)
         folder = REPORT_DIR / f"run_{run_id:06d}"
@@ -115,6 +118,8 @@ class RunManager:
         try:
             self.tell(f"🧪 Gemini Guardian | گزارش #{run_id}\nتعداد خروجی: {len(targets)}\n"
                       "در حال بررسی واقعی پاسخ Gemini Web…")
+            for warning in warnings:
+                self.tell(warning)
             for index, target in enumerate(targets, 1):
                 if self._stop.is_set():
                     state, note = "stopped", "Stopped by administrator"
@@ -134,7 +139,7 @@ class RunManager:
                 if result.screenshot and (policy == "all" or
                     (policy == "on_error" and result.status != "WEB_OK")):
                     self.send_photo(result.screenshot,
-                                    f"📸 #{run_id} | {target.name[:40]} | {result.status}")
+                                    f"📸 #{run_id} | {getattr(target, 'source_name', '')} | {target.name[:80]} | {target.port} | {result.status}")
                 if result.status in ACCOUNT_STATES and settings.get("STOP_ON_ACCOUNT_ISSUE") == "true":
                     state, note = "account_attention", result.status
                     self.tell("🛑 آزمون متوقف شد: مشکل حساب یا ورود Google.\n"
@@ -213,5 +218,7 @@ class RunManager:
         if now - self._last_scheduled < minutes * 60:
             return False
         self._last_scheduled = now
-        started, _ = self.start()
+        started, message = self.start()
+        if not started:
+            self.tell(message)
         return started
