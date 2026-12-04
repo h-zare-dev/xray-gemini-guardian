@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 from telegram import InlineKeyboardButton as B
 from telegram import InlineKeyboardMarkup as K
-from telegram import Update
+from telegram import Update, BotCommand, ReplyKeyboardMarkup
 from telegram.constants import ChatType
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
 from telegram.ext import MessageHandler, filters
@@ -25,6 +25,29 @@ from .quality_ui import QualityUI
 
 log = logging.getLogger(__name__)
 SETTINGS_KEYS = list(EDITABLE_SETTINGS)
+NAVIGATION = {
+    "🏠 منوی اصلی": "home",
+    "🧪 تست کیفیت": "quality_home",
+    "🔗 مدیریت VLESS": "profile_list",
+    "📡 مدیریت Subscription": "subscription_list",
+    "📊 گزارش کیفیت": "latest_quality",
+    "📋 گزارش Gemini": "reports",
+    "⚙️ تنظیمات": "settings",
+    "⏹ توقف تست": "stop",
+}
+
+
+def main_keyboard():
+    labels = list(NAVIGATION)
+    return ReplyKeyboardMarkup([labels[i:i+2] for i in range(0,len(labels),2)],
+                               resize_keyboard=True, is_persistent=True,
+                               one_time_keyboard=False)
+
+
+def clear_navigation(context):
+    for key in ("pending", "new_profile", "port_confirmation", "selected",
+                "selection_tag", "qtag", "qselected"):
+        context.user_data.pop(key, None)
 
 
 def markup(*rows):
@@ -46,6 +69,11 @@ class GuardianBot(QualityUI):
         self.app.add_handler(CommandHandler("start", self.start))
         self.app.add_handler(CommandHandler("menu", self.start))
         self.app.add_handler(CommandHandler("cancel", self.cancel))
+        self.app.add_handler(CommandHandler("quality", self.nav_command))
+        self.app.add_handler(CommandHandler("vless", self.nav_command))
+        self.app.add_handler(CommandHandler("reports", self.nav_command))
+        self.app.add_handler(CommandHandler("gemini", self.nav_command))
+        self.app.add_handler(CommandHandler("stop", self.nav_command))
         self.app.add_handler(CallbackQueryHandler(self.button))
         self.app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.input))
         self.app.add_error_handler(self.error_handler)
@@ -55,12 +83,21 @@ class GuardianBot(QualityUI):
                                   asyncio.get_running_loop())
         if app.job_queue:
             app.job_queue.run_repeating(self.schedule_tick, interval=60, first=60)
+        try:
+            await app.bot.set_my_commands([
+                BotCommand("menu", "منوی اصلی"), BotCommand("quality", "تست کیفیت"),
+                BotCommand("vless", "مدیریت VLESS"), BotCommand("reports", "گزارش کیفیت"),
+                BotCommand("gemini", "گزارش Gemini"), BotCommand("stop", "توقف تست"),
+                BotCommand("cancel", "لغو فرم")])
+        except Exception:
+            log.warning("Telegram command menu unavailable")
         # No full VLESS URI, subscription secret, password, or Google cookie is logged.
         for admin_id in self.admin_ids:
             try:
                 await app.bot.send_message(
                     chat_id=admin_id,
-                    text="🛡 Gemini Guardian روشن شد. برای مدیریت /start را بزنید."
+                    text="🛡 Gemini Guardian آماده است. از منوی ثابت پایین استفاده کنید.",
+                    reply_markup=main_keyboard()
                 )
             except Exception:
                 # Each admin must press Start first; one unavailable chat must
@@ -100,9 +137,32 @@ class GuardianBot(QualityUI):
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self.allowed(update):
             return
-        for key in ("pending", "new_profile", "port_confirmation", "selected", "selection_tag", "qtag", "qselected"):
-            context.user_data.pop(key, None)
+        clear_navigation(context)
+        await update.effective_chat.send_message("🛡 منوی ثابت مدیریت فعال است.", reply_markup=main_keyboard())
         await self.home(update)
+
+    async def nav_command(self, update, context):
+        if not await self.allowed(update):
+            return
+        command = update.message.text.split()[0].split("@")[0].lstrip("/")
+        action = {"quality": "quality_home", "vless": "profile_list",
+                  "reports": "latest_quality", "gemini": "reports", "stop": "stop"}.get(command)
+        if action:
+            return await self.navigate(update, context, action)
+
+    async def navigate(self, update, context, action):
+        clear_navigation(context)
+        if action == "latest_quality":
+            runs = self.store.quality_runs(1)
+            if runs:
+                return await self.quality_report(update, runs[0]["id"])
+            return await self.quality_history(update)
+        if action == "stop":
+            await update.effective_chat.send_message(self.manager.stop())
+            return await self.home(update)
+        if action == "settings":
+            return await self.settings(update, 0)
+        return await getattr(self, action)(update)
 
     async def home(self, update: Update):
         profiles = self.store.profiles()
@@ -698,10 +758,12 @@ class GuardianBot(QualityUI):
     async def input(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self.allowed(update):
             return
+        value = (update.message.text or "").strip()
+        if value in NAVIGATION:
+            return await self.navigate(update, context, NAVIGATION[value])
         pending = context.user_data.get("pending")
         if not pending:
             return await self.home(update)
-        value = (update.message.text or "").strip()
         if pending.startswith("q."):
             return await self.quality_input(update, context, pending, value)
         secret = pending in {"v.newuri", "s.add"} or pending.startswith("v.uri.")

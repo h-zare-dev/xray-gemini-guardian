@@ -11,6 +11,7 @@ from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K
 from .quality import (MODES, DEFAULTS, BOUNDS, quality_line, fmt, grade,
                       quality_summary, quality_compact)
 from .profiles import active_sources
+from .visual_reports import quality_images
 
 LABELS = {
     "quick_samples": "Quick: تعداد نمونه HTTPS",
@@ -161,13 +162,32 @@ class QualityUI:
         buttons = [[(f"{grade(r, settings)} 📈 {r['port']} | {r['source_name'][:18]}", f"q:trend:{rid}:{r['sequence']}")]
                    for r in visible]
         sort_buttons = [("Delay","delay"),("Jitter","jitter"),("Loss","loss"),("↓ Mbps","down"),("↑ Mbps","up")]
-        buttons.extend([[(label,f"q:report:{rid}:{key}:{source}:0") for label,key in sort_buttons[:3]],
-                        [(label,f"q:report:{rid}:{key}:{source}:0") for label,key in sort_buttons[3:]],
-                        [("📊 نمودار میله‌ای", f"q:bars:{rid}:{source}:0")],
+        if run["mode"] == "quick":
+            sort_buttons = sort_buttons[:2]
+        buttons.extend([[(label,f"q:report:{rid}:{key}:{source}:0") for label,key in sort_buttons[:3]]])
+        if len(sort_buttons)>3:
+            buttons.append([(label,f"q:report:{rid}:{key}:{source}:0") for label,key in sort_buttons[3:]])
+        buttons.extend([
+                        [("🖼 نمودار تصویری", f"q:chart:{rid}:{source}"), ("📊 میله‌ای", f"q:bars:{rid}:{source}:0")],
                         [("📋 ترتیب اجرا", f"q:report:{rid}:seq:{source}:0"), ("🔗 فیلتر منبع", f"q:filter:{rid}:0")],
                         nav, [("📄 CSV", f"q:csv:{rid}"), ("📈 تاریخچه", "q:history")],
                         [("🔙 بازگشت", "q:home")]])
         await self.view(update, text, keyboard(*buttons))
+
+    async def quality_chart(self, update, rid, source):
+        run = self.store.quality_run(rid)
+        if not run:
+            raise ValueError("گزارش پیدا نشد.")
+        rows = self.store.quality_rows(rid)
+        if source != "all":
+            rows = [r for r in rows if r["source_key"] == source]
+        if not rows:
+            raise ValueError("نتیجه‌ای موجود نیست.")
+        images = await asyncio.to_thread(lambda: list(quality_images(rows,rid,run["mode"],json.loads(run["settings"]))))
+        for i,data in enumerate(images,1):
+            image = io.BytesIO(data)
+            image.name = f"quality-{rid}-{i}.png"
+            await update.effective_chat.send_photo(photo=image,caption=f"📊 #{rid} | {i}/{len(images)}")
 
     async def quality_bars(self, update, rid, source, page):
         run = self.store.quality_run(rid)
@@ -309,6 +329,8 @@ class QualityUI:
             return await self.quality_history(update)
         if op == "report":
             return await self.quality_report(update,int(parts[2]),parts[3],int(parts[5]),parts[4])
+        if op == "chart":
+            return await self.quality_chart(update,int(parts[2]),parts[3])
         if op == "bars":
             return await self.quality_bars(update,int(parts[2]),parts[3],int(parts[4]))
         if op == "filter":

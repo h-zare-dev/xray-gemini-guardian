@@ -4,6 +4,9 @@ from __future__ import annotations
 import asyncio
 import collections
 import logging
+import io
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from .visual_reports import quality_images, gemini_images
 import threading
 import time
 from pathlib import Path
@@ -41,9 +44,9 @@ class RunManager:
     def login_active(self) -> bool:
         return bool(self._login_proc and self._login_proc.poll() is None)
 
-    async def _send_text_to_admins(self, message: str):
+    async def _send_text_to_admins(self, message: str, markup=None):
         results = await asyncio.gather(
-            *(self.bot.send_message(chat_id=admin_id, text=message)
+            *(self.bot.send_message(chat_id=admin_id, text=message, **({"reply_markup":markup} if markup else {}))
               for admin_id in self.admin_ids),
             return_exceptions=True,
         )
@@ -68,14 +71,51 @@ class RunManager:
                 log.warning("Telegram photo delivery failed for admin %d: %s",
                             admin_id, type(result).__name__)
 
-    def tell(self, message: str):
+    def tell(self, message: str, markup=None):
         try:
             asyncio.run_coroutine_threadsafe(
-                self._send_text_to_admins(message), self.loop
+                self._send_text_to_admins(message, markup), self.loop
             ).result(timeout=15)
         except Exception:
             # Audit persists in SQLite even if Telegram delivery fails.
             pass
+
+    async def _update_progress(self, messages, text):
+        async def one(admin_id):
+            try:
+                mid = messages.get(admin_id)
+                if mid:
+                    await self.bot.edit_message_text(chat_id=admin_id,message_id=mid,text=text)
+                else:
+                    msg = await self.bot.send_message(chat_id=admin_id,text=text)
+                    messages[admin_id]=msg.message_id
+            except Exception:
+                # A deleted/expired progress message is recreated next time.
+                messages.pop(admin_id,None)
+        await asyncio.gather(*(one(a) for a in self.admin_ids))
+
+    def progress(self, messages, text):
+        try:
+            asyncio.run_coroutine_threadsafe(self._update_progress(messages,text),self.loop).result(timeout=15)
+        except Exception:
+            pass
+
+    async def _send_chart(self, data, caption):
+        async def one(admin_id):
+            try:
+                image=io.BytesIO(data)
+                image.name="report.png"
+                await self.bot.send_photo(chat_id=admin_id,photo=image,caption=caption)
+            except Exception as exc:
+                log.warning("Chart delivery failed: %s",type(exc).__name__)
+        await asyncio.gather(*(one(a) for a in self.admin_ids))
+
+    def charts(self, images, caption):
+        try:
+            for i,data in enumerate(images,1):
+                asyncio.run_coroutine_threadsafe(self._send_chart(data,f"{caption} | {i}"),self.loop).result(timeout=45)
+        except Exception as exc:
+            log.warning("Chart rendering/delivery failed: %s",type(exc).__name__)
 
     def send_photo(self, image: str, caption: str):
         try:
@@ -146,8 +186,9 @@ class RunManager:
         state = "completed"
         done = 0
         reference_metrics = {}
+        progress_messages = {}
         try:
-            self.tell(f"🧪 تست کیفیت #{rid} | {mode.upper()} | {len(targets)} خروجی")
+            self.progress(progress_messages, f"🧪 تست کیفیت #{rid} | {mode.upper()} | 0/{len(targets)}")
             for message in warnings:
                 self.tell(message)
             for i, (target, ref) in enumerate(targets, 1):
@@ -175,7 +216,7 @@ class RunManager:
                 message = f"🧪 [{i}/{len(targets)}] #{rid}\n" + quality_line(row, settings, mode)
                 if "reference_delta_ms" in metrics:
                     message += "\nΔ DIRECT: " + fmt(metrics["reference_delta_ms"], "ms")
-                self.tell(message)
+                self.progress(progress_messages, message)
                 previous = self.store.quality_previous(target_identity(target), rid, mode)
                 if status in {"OK", "PARTIAL"} and degradation(previous, metrics, settings["delay_warn_ms"]):
                     self.tell(f"⚠️ افت تکرارشونده تأخیر | {target.source_name} | {target.port} | "
@@ -193,14 +234,18 @@ class RunManager:
             self.store.finish_quality(rid, state)
             rows = self.store.quality_rows(rid)
             counts = collections.Counter(r["status"] for r in rows)
+            self.progress(progress_messages,f"🏁 #{rid} | {mode.upper()} | {state} | {done}/{len(targets)}")
+            self.charts(quality_images(rows,rid,mode,settings),f"📊 Quality #{rid} / {mode.upper()}")
             self.tell(f"📊 گزارش کیفیت #{rid} | {mode.upper()} | {state}\n"
                       f"تست‌شده: {done}/{len(targets)} | OK: {counts['OK']} | PARTIAL: {counts['PARTIAL']}\n"
-                      f"FAILED: {counts['FAILED']} | NOT_TESTED: {counts['NOT_TESTED']}\n"
-                      "فهرست کامل، مقایسه و CSV در گزارش کیفیت.")
-            self.tell(quality_summary(rows, settings))
-            chunks = quality_report_chunks(rows, settings, mode)
-            for i, chunk in enumerate(chunks, 1):
-                self.tell(f"📋 کیفیت #{rid} | {i}/{len(chunks)}\n"+chunk)
+                      f"FAILED: {counts['FAILED']} | NOT_TESTED: {counts['NOT_TESTED']}\n\n"
+                      +quality_summary(rows,settings)+
+                      "\nDelay زمان درخواست HTTPS است، نه پینگ ICMP. رنگ‌ها بر اساس آستانه‌های ثبت‌شده‌اند، نه فاصله جغرافیایی.",
+                      InlineKeyboardMarkup([
+                          [InlineKeyboardButton("📋 جزئیات",callback_data=f"q:report:{rid}:seq:all:0"),
+                           InlineKeyboardButton("📊 نمودار",callback_data=f"q:chart:{rid}:all")],
+                          [InlineKeyboardButton("📄 CSV",callback_data=f"q:csv:{rid}"),
+                           InlineKeyboardButton("🏠 منوی اصلی",callback_data="home")]]))
 
     def maybe_schedule_quality(self):
         settings = self.store.quality_settings()
@@ -276,6 +321,7 @@ class RunManager:
             self.store.finish_run(run_id, state, note)
             entries = self.store.run_entries(run_id)
             stats = summary({"total": len(targets)}, entries)
+            self.charts(gemini_images(entries,run_id),f"📊 Gemini #{run_id}")
             self.tell(
                 f"🏁 گزارش نهایی #{run_id} | {state}\n"
                 f"🧪 تست‌شده: {stats.done}/{stats.total}\n"
@@ -283,11 +329,12 @@ class RunManager:
                 f"🚫 محدودیت منطقه‌ای: {stats.blocked}\n"
                 f"⚠️ خطا/نیازمند بررسی: {stats.review}\n"
                 f"⏳ تست‌نشده: {stats.pending}\n"
-                "📊 فهرست تک‌تک پورت‌ها در پیام‌های بعدی و بخش گزارش‌ها:"
+                "📊 فهرست تک‌تک پورت‌ها در بخش گزارش‌ها.",
+                InlineKeyboardMarkup([
+                    [InlineKeyboardButton("📋 جزئیات",callback_data=f"reports:view:{run_id}"),
+                     InlineKeyboardButton("📄 CSV",callback_data=f"reports:csv:{run_id}")],
+                    [InlineKeyboardButton("🏠 منوی اصلی",callback_data="home")]])
             )
-            chunks = full_report_chunks(entries)
-            for number, chunk in enumerate(chunks, 1):
-                self.tell(f"📋 گزارش #{run_id} — بخش {number}/{len(chunks)}\n{chunk}")
 
     def start_login(self) -> tuple[bool, str]:
         import subprocess
