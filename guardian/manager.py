@@ -13,7 +13,7 @@ from .config import REPORT_DIR
 from .reporting import STATUS_ICON, bucket, full_report_chunks, progress_message, summary
 from .profiles import select_targets
 from .quality import (MODES, quality_targets, planned_mb, measure, quality_line,
-                      target_identity, degradation, fmt)
+                      target_identity, degradation, fmt, quality_summary, quality_report_chunks)
 from .storage import Store
 
 log = logging.getLogger(__name__)
@@ -172,7 +172,7 @@ class RunManager:
                 row = {"source_key": target.source_key, "source_name": target.source_name,
                        "name": target.name, "port": target.port, "reference": ref, "status": status, **metrics}
                 done += 1
-                message = f"🧪 [{i}/{len(targets)}] #{rid}\n" + quality_line(row, settings)
+                message = f"🧪 [{i}/{len(targets)}] #{rid}\n" + quality_line(row, settings, mode)
                 if "reference_delta_ms" in metrics:
                     message += "\nΔ DIRECT: " + fmt(metrics["reference_delta_ms"], "ms")
                 self.tell(message)
@@ -197,25 +197,10 @@ class RunManager:
                       f"تست‌شده: {done}/{len(targets)} | OK: {counts['OK']} | PARTIAL: {counts['PARTIAL']}\n"
                       f"FAILED: {counts['FAILED']} | NOT_TESTED: {counts['NOT_TESTED']}\n"
                       "فهرست کامل، مقایسه و CSV در گزارش کیفیت.")
-            # Full, grouped report; split by complete lines, never drop untested entries.
-            lines, previous_key = [], None
-            for row in rows:
-                if row["source_key"] != previous_key:
-                    lines.append(f"\n{row['source_name']} ({row['source_key']})")
-                    previous_key = row["source_key"]
-                lines.append(f"{row['sequence']:03d}. {row['port']}{' DIRECT' if row['reference'] else ''} | "
-                             + (f"{row['name']} | " if row["source_key"].startswith("s") else "")
-                             + f"{row['status']} | {fmt(row.get('median_ms'),'ms')} | "
-                               f"J {fmt(row.get('jitter_ms'),'ms')} | Loss {fmt(row.get('udp_loss_pct'),'%')} | "
-                               f"↓ {fmt(row.get('down_mbps'))} ↑ {fmt(row.get('up_mbps'))} Mbps")
-            chunk = ""
-            for line in lines:
-                if len(chunk)+len(line)+1 > 3000:
-                    self.tell(f"📋 کیفیت #{rid}\n"+chunk)
-                    chunk = ""
-                chunk += line+"\n"
-            if chunk:
-                self.tell(f"📋 کیفیت #{rid}\n"+chunk)
+            self.tell(quality_summary(rows, settings))
+            chunks = quality_report_chunks(rows, settings, mode)
+            for i, chunk in enumerate(chunks, 1):
+                self.tell(f"📋 کیفیت #{rid} | {i}/{len(chunks)}\n"+chunk)
 
     def maybe_schedule_quality(self):
         settings = self.store.quality_settings()

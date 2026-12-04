@@ -8,7 +8,8 @@ import io
 import json
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K
 
-from .quality import MODES, DEFAULTS, BOUNDS, quality_line, fmt
+from .quality import (MODES, DEFAULTS, BOUNDS, quality_line, fmt, grade,
+                      quality_summary, quality_compact)
 from .profiles import active_sources
 
 LABELS = {
@@ -146,9 +147,10 @@ class QualityUI:
         visible, nav = self.page_rows(rows, page, f"q:report:{rid}:{sort}:{source}", 5)
         text = f"📊 <b>گزارش کیفیت #{rid} | {escape(run['mode'].upper())}</b>\n"
         text += f"{escape(run['state'])} | {escape(run['started_at'])}\n"
-        text += f"خروجی‌های انتخاب‌شده: {len(rows)}\n\n"
+        text += f"خروجی‌های انتخاب‌شده: {len(rows)}\n"
+        text += escape(quality_summary(rows, settings)) + "\n\n"
         for r in visible:
-            text += escape(quality_line(r, settings)) + "\n"
+            text += escape(quality_line(r, settings, run["mode"])) + "\n"
             if r.get("reference_delta_ms") is not None:
                 text += "Δ DIRECT: "+fmt(r["reference_delta_ms"], "ms")+"\n"
             if "reference_down_mbps" in r and run["mode"] != "quick":
@@ -156,15 +158,33 @@ class QualityUI:
                          fmt(r.get("reference_up_mbps"),"Mbps")+" | Loss "+
                          fmt(r.get("reference_udp_loss_pct"),"%")+"\n")
             text += "\n"
-        buttons = [[(f"📈 {r['port']} | {r['source_name'][:18]}", f"q:trend:{rid}:{r['sequence']}")]
+        buttons = [[(f"{grade(r, settings)} 📈 {r['port']} | {r['source_name'][:18]}", f"q:trend:{rid}:{r['sequence']}")]
                    for r in visible]
         sort_buttons = [("Delay","delay"),("Jitter","jitter"),("Loss","loss"),("↓ Mbps","down"),("↑ Mbps","up")]
         buttons.extend([[(label,f"q:report:{rid}:{key}:{source}:0") for label,key in sort_buttons[:3]],
                         [(label,f"q:report:{rid}:{key}:{source}:0") for label,key in sort_buttons[3:]],
+                        [("📊 نمودار میله‌ای", f"q:bars:{rid}:{source}:0")],
                         [("📋 ترتیب اجرا", f"q:report:{rid}:seq:{source}:0"), ("🔗 فیلتر منبع", f"q:filter:{rid}:0")],
                         nav, [("📄 CSV", f"q:csv:{rid}"), ("📈 تاریخچه", "q:history")],
                         [("🔙 بازگشت", "q:home")]])
         await self.view(update, text, keyboard(*buttons))
+
+    async def quality_bars(self, update, rid, source, page):
+        run = self.store.quality_run(rid)
+        if not run:
+            raise ValueError("گزارش کیفیت پیدا نشد.")
+        settings = json.loads(run["settings"])
+        rows = self.store.quality_rows(rid)
+        if source != "all":
+            rows = [r for r in rows if r["source_key"] == source]
+        rows = sorted_quality(rows, "delay")
+        scale = max([r["median_ms"] for r in rows if r.get("median_ms") is not None]+[1])
+        visible, nav = self.page_rows(rows, page, f"q:bars:{rid}:{source}", 8)
+        text = f"📊 <b>نمودار Delay #{rid}</b>\nمقیاس مشترک: ۰ تا {scale:.0f} ms؛ کمتر بهتر است.\n"
+        text += escape(quality_summary(rows, settings))+"\n\n"
+        for r in visible:
+            text += escape(r["source_name"]+"\n"+quality_compact(r, settings, run["mode"], scale))+"\n\n"
+        await self.view(update, text, keyboard(nav,[("🔙 گزارش",f"q:report:{rid}:seq:{source}:0")]))
 
     async def quality_history(self, update):
         runs = self.store.quality_runs(20)
@@ -289,6 +309,8 @@ class QualityUI:
             return await self.quality_history(update)
         if op == "report":
             return await self.quality_report(update,int(parts[2]),parts[3],int(parts[5]),parts[4])
+        if op == "bars":
+            return await self.quality_bars(update,int(parts[2]),parts[3],int(parts[4]))
         if op == "filter":
             return await self.quality_filter(update,int(parts[2]),int(parts[3]))
         if op == "csv":

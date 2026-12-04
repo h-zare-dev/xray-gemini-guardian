@@ -418,31 +418,128 @@ def fmt(value, suffix=""):
     return "N/A" if value is None else f"{value:.2f}{suffix}" if isinstance(value, float) else f"{value}{suffix}"
 
 
+QUALITY_ICONS = ("🟢", "🟡", "🔴")
+
+
+def metric_grade(value, warn, good, lower=True):
+    if value is None:
+        return None
+    if lower:
+        return 2 if value > warn else 0 if value < good else 1
+    return 2 if value < warn else 0 if value > good else 1
+
+
+def delay_grade(row, settings):
+    warn = settings["delay_warn_ms"]
+    return metric_grade(row.get("median_ms"), warn, warn/2)
+
+
+def jitter_grade(row, settings):
+    warn = settings["jitter_warn_ms"]
+    return metric_grade(row.get("jitter_ms"), warn, warn/3)
+
+
 def grade(row, settings):
-    if row["status"] not in {"OK", "PARTIAL"}:
-        return "⚪" if row["status"] == "NOT_TESTED" else "🔴"
-    checks = [("median_ms", "delay_warn_ms", False), ("jitter_ms", "jitter_warn_ms", False),
-              ("udp_loss_pct", "loss_warn_pct", False), ("down_mbps", "down_warn_mbps", True),
-              ("up_mbps", "up_warn_mbps", True), ("down_added_ms", "loaded_warn_ms", False),
-              ("up_added_ms", "loaded_warn_ms", False)]
-    for field, threshold, low in checks:
-        value = row.get(field)
-        if value is not None and (value < settings[threshold] if low else value > settings[threshold]):
-            return "🔴"
-    return "🟡" if row["status"] == "PARTIAL" or row.get("http_failure_pct", 0) else "🟢"
+    # Execution status and network quality are distinct.
+    if row["status"] not in {"OK", "PARTIAL"} or row.get("median_ms") is None:
+        return "⚪"
+    levels = [delay_grade(row, settings), jitter_grade(row, settings)]
+    for field, threshold, low, factor in (
+        ("udp_loss_pct", "loss_warn_pct", False, .25),
+        ("down_mbps", "down_warn_mbps", True, 4),
+        ("up_mbps", "up_warn_mbps", True, 5),
+        ("down_added_ms", "loaded_warn_ms", False, .3),
+        ("up_added_ms", "loaded_warn_ms", False, .3),
+    ):
+        warn = settings[threshold]
+        levels.append(metric_grade(row.get(field), warn, warn*factor, lower=not low))
+    if row["status"] == "PARTIAL" or row.get("http_failure_pct") or row.get("jitter_ms") is None:
+        levels.append(1)
+    return QUALITY_ICONS[max(v for v in levels if v is not None)]
 
 
-def quality_line(row, settings):
+def metric_icon(level):
+    return "⚪" if level is None else QUALITY_ICONS[level]
+
+
+def quality_counts(rows, settings):
+    from collections import Counter
+    return Counter(grade(row, settings) for row in rows if not row.get("reference"))
+
+
+def quality_summary(rows, settings):
+    counts = quality_counts(rows, settings)
+    delay = [delay_grade(r, settings) for r in rows if not r.get("reference") and r["status"] in {"OK", "PARTIAL"}]
+    jitter = [jitter_grade(r, settings) for r in rows if not r.get("reference") and r["status"] in {"OK", "PARTIAL"}]
+    def counts_line(values):
+        return " | ".join(f"{icon} {values.count(i)}" for i, icon in enumerate(QUALITY_ICONS)) + f" | ⚪ {values.count(None)}"
+    return (f"کیفیت کلی: 🟢 {counts['🟢']} | 🟡 {counts['🟡']} | 🔴 {counts['🔴']} | ⚪ {counts['⚪']}\n"
+            f"Delay: {counts_line(delay)}\nJitter: {counts_line(jitter)}\n"
+            "🟢 خوب | 🟡 متوسط | 🔴 ضعیف | ⚪ نامشخص\n"
+            "مرجع DIRECT در شمارش کیفیت خروجی‌ها نیست.")
+
+
+def delay_bar(value, scale):
+    if value is None:
+        return "—"
+    filled = max(1, min(10, math.ceil(max(0, value)/max(1, scale)*10)))
+    return "█"*filled + "░"*(10-filled)
+
+
+def quality_compact(row, settings, mode, scale):
+    marker = " DIRECT" if row["reference"] else ""
+    node = f" | {row['name']}" if row["source_key"].startswith("s") else ""
+    status = row["status"]
+    latency = row.get("median_ms")
+    jitter = row.get("jitter_ms")
+    di = metric_icon(delay_grade(row, settings))
+    ji = metric_icon(jitter_grade(row, settings))
+    text = (f"{grade(row, settings)} {row['port']}{marker}{node} | {status}\n"
+            f"{di} D {fmt(latency,'ms')} {delay_bar(latency, scale)}\n"
+            f"{ji} J {fmt(jitter,'ms')}")
+    if mode != "quick":
+        text += (f" | UDP loss {fmt(row.get('udp_loss_pct'),'%')}\n"
+                 f"↓ {fmt(row.get('down_mbps'),'Mbps')} | ↑ {fmt(row.get('up_mbps'),'Mbps')}")
+    if row.get("reference_delta_ms") is not None:
+        text += f"\nΔ DIRECT {fmt(row['reference_delta_ms'],'ms')}"
+    return text
+
+
+def quality_line(row, settings, mode=None):
     name = row["source_name"] + (f" / {row['name']}" if row["source_key"].startswith("s") else "")
     marker = " [DIRECT]" if row["reference"] else ""
-    return (f"{grade(row, settings)} {name} | {row['port']}{marker} | {row['status']}\n"
-            f"Delay {fmt(row.get('median_ms'),'ms')} | Min {fmt(row.get('min_ms'),'ms')} | P95 {fmt(row.get('p95_ms'),'ms')}\n"
-            f"HTTP jitter {fmt(row.get('jitter_ms'),'ms')} | CF idle {fmt(row.get('cf_idle_ms'),'ms')} | HTTP fail {fmt(row.get('http_failure_pct'),'%')}\n"
-            f"UDP loss {fmt(row.get('udp_loss_pct'),'%')} | UDP jitter {fmt(row.get('udp_jitter_ms'),'ms')} ({row.get('udp_state','N/A')})\n"
-            f"↓ {fmt(row.get('down_mbps'),'Mbps')} | ↑ {fmt(row.get('up_mbps'),'Mbps')}\n"
-            f"Loaded ↓ {fmt(row.get('down_loaded_ms'),'ms')} ↑ {fmt(row.get('up_loaded_ms'),'ms')}\n"
-            f"Loaded Δ ↓ {fmt(row.get('down_added_ms'),'ms')} ↑ {fmt(row.get('up_added_ms'),'ms')}\n"
-            f"IP {row.get('exit_ip','N/A')} | {row.get('country','N/A')}")
+    text = (f"{grade(row, settings)} {name} | {row['port']}{marker} | {row['status']}\n"
+            f"{metric_icon(delay_grade(row, settings))} Delay {fmt(row.get('median_ms'),'ms')} | Min {fmt(row.get('min_ms'),'ms')} | P95 {fmt(row.get('p95_ms'),'ms')}\n"
+            f"{metric_icon(jitter_grade(row, settings))} HTTP jitter {fmt(row.get('jitter_ms'),'ms')} | CF idle {fmt(row.get('cf_idle_ms'),'ms')} | HTTP fail {fmt(row.get('http_failure_pct'),'%')}\n")
+    if mode != "quick":
+        text += (f"UDP loss {fmt(row.get('udp_loss_pct'),'%')} | UDP jitter {fmt(row.get('udp_jitter_ms'),'ms')} ({row.get('udp_state','N/A')})\n"
+                 f"↓ {fmt(row.get('down_mbps'),'Mbps')} | ↑ {fmt(row.get('up_mbps'),'Mbps')}\n"
+                 f"Loaded ↓ {fmt(row.get('down_loaded_ms'),'ms')} ↑ {fmt(row.get('up_loaded_ms'),'ms')}\n"
+                 f"Loaded Δ ↓ {fmt(row.get('down_added_ms'),'ms')} ↑ {fmt(row.get('up_added_ms'),'ms')}\n")
+    return text + f"IP {row.get('exit_ip','N/A')} | {row.get('country','N/A')}"
+
+
+def quality_report_chunks(rows, settings, mode, max_chars=3000):
+    scale = max([r["median_ms"] for r in rows if r.get("median_ms") is not None]+[1])
+    chunks = []
+    current = ""
+    previous_key = None
+    for row in rows:
+        key = row["source_key"]
+        header = f"{row['source_name']} ({key})\nمقیاس Delay: 0–{scale:.0f}ms\n"
+        block = quality_compact(row, settings, mode, scale)
+        if key != previous_key:
+            block = header + block
+        if current and len(current)+len(block)+2 > max_chars:
+            chunks.append(current.rstrip())
+            current = ""
+            if key == previous_key:
+                block = header + block
+        current += block + "\n\n"
+        previous_key = key
+    if current:
+        chunks.append(current.rstrip())
+    return chunks
 
 
 def degradation(previous, current, threshold):

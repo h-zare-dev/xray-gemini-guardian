@@ -134,3 +134,38 @@ class QualityTelegramTests(unittest.IsolatedAsyncioTestCase):
             update = SimpleNamespace(effective_chat=SimpleNamespace(send_message=AsyncMock()))
             await bot.quality_button(update,SimpleNamespace(user_data={}),f"q:run:quick:r{pid}")
             bot.manager.start_quality.assert_called_once_with("quick",f"v{pid}",None,True)
+
+
+class QualityVisualReportTests(unittest.TestCase):
+    def row(self, port, delay, jitter, **extra):
+        return {"source_key":"v1","source_name":"Test","name":"Test","port":port,
+                "reference":False,"status":"OK","median_ms":delay,"jitter_ms":jitter,**extra}
+
+    def test_quality_colors_separate_from_execution_status(self):
+        from guardian.quality import grade, delay_grade, jitter_grade
+        self.assertEqual(grade(self.row(1,80,5),DEFAULTS),"🟢")
+        self.assertEqual(grade(self.row(1,180,20),DEFAULTS),"🟡")
+        self.assertEqual(grade(self.row(1,80,80),DEFAULTS),"🔴")
+        self.assertEqual(delay_grade(self.row(1,80,80),DEFAULTS),0)
+        self.assertEqual(jitter_grade(self.row(1,80,80),DEFAULTS),2)
+        r=self.row(1,None,None)
+        self.assertEqual(grade(r,DEFAULTS),"⚪")
+
+    def test_quick_report_bars_and_reference_count(self):
+        from guardian.quality import quality_report_chunks, quality_counts, quality_line
+        rows=[self.row(2001,80,5),self.row(2002,800,80),self.row(443,30,2,reference=True)]
+        text="\n".join(quality_report_chunks(rows,DEFAULTS,"quick",max_chars=200))
+        self.assertIn("🟢 2001",text)
+        self.assertIn("🔴 2002",text)
+        self.assertIn("█░░░░░░░░░",text)
+        self.assertIn("██████████",text)
+        self.assertNotIn("UDP loss",text)
+        self.assertNotIn("Mbps",quality_line(rows[0],DEFAULTS,"quick"))
+        self.assertEqual(sum(quality_counts(rows,DEFAULTS).values()),2)
+        self.assertTrue(all(len(c)<=200 for c in quality_report_chunks(rows,DEFAULTS,"quick",max_chars=200)))
+
+    def test_standard_missing_metrics_visible(self):
+        from guardian.quality import quality_compact
+        text=quality_compact(self.row(2001,80,5),DEFAULTS,"standard",100)
+        self.assertIn("UDP loss N/A",text)
+        self.assertIn("↓ N/A",text)
