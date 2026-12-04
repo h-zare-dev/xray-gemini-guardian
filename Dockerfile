@@ -12,7 +12,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        xvfb fluxbox x11vnc novnc websockify tini ca-certificates \
+        xvfb fluxbox x11vnc novnc websockify tini ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

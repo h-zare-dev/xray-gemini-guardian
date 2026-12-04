@@ -12,6 +12,8 @@ from .checker import ACCOUNT_STATES, BrowserChecker
 from .config import REPORT_DIR
 from .reporting import STATUS_ICON, bucket, full_report_chunks, progress_message, summary
 from .profiles import select_targets
+from .quality import (MODES, quality_targets, planned_mb, measure, quality_line,
+                      target_identity, degradation, fmt)
 from .storage import Store
 
 log = logging.getLogger(__name__)
@@ -28,6 +30,8 @@ class RunManager:
         self._lock = threading.Lock()
         self._login_proc = None
         self._last_scheduled = 0.0
+        self._quality_scheduled = {}
+        self._quality_kind = None
 
     @property
     def running(self) -> bool:
@@ -97,10 +101,140 @@ class RunManager:
             if not selected:
                 return False, "هیچ خروجی برای تست انتخاب نشده است."
             self._stop.clear()
+            self._quality_kind = None
             self._thread = threading.Thread(target=self._run, args=(selected, warnings),
                                             daemon=True, name="guardian-audit")
             self._thread.start()
             return True, f"🧪 تست {len(selected)} خروجی شروع شد."
+
+    def start_quality(self, mode, scope, port=None, reference_only=False):
+        if mode not in MODES:
+            return False, "نوع تست کیفیت نامعتبر."
+        with self._lock:
+            if self.running or self.login_active:
+                return False, "⏳ ابتدا آزمون جاری یا مرورگر ورود را ببندید."
+            settings = self.store.quality_settings()
+            warnings = []
+            try:
+                if reference_only:
+                    from .profiles import ScopedTarget
+                    if not scope.startswith("v"):
+                        raise ValueError("مرجع فقط برای VLESS است.")
+                    p = self.store.profile(int(scope[1:]))
+                    ref = self.store.quality_reference(p["id"])
+                    if not p["enabled"] or ref is None:
+                        raise ValueError("ابتدا پورت مرجع DIRECT را ثبت و کانفیگ را فعال کنید.")
+                    selected = [(ScopedTarget(p["name"], p["uri"], ref, scope, p["name"], p["revision"]), True)]
+                else:
+                    selected = quality_targets(self.store, scope, port, settings, warnings)
+                mb = planned_mb(mode, settings, len(selected))
+                if mb > settings["max_run_mb"]:
+                    raise ValueError(f"حجم برنامه‌ریزی‌شده {mb} MB بیش از سقف {settings['max_run_mb']} MB است.")
+            except (ValueError, OverflowError) as exc:
+                return False, str(exc)
+            self._stop.clear()
+            self._quality_kind = mode
+            self._thread = threading.Thread(target=self._run_quality,
+                args=(mode, scope, selected, settings, warnings),
+                daemon=True, name="guardian-quality")
+            self._thread.start()
+            return True, f"🧪 {mode.upper()} | {len(selected)} خروجی | حجم انتقال برنامه‌ریزی‌شده: {mb} MB"
+
+    def _run_quality(self, mode, scope, targets, settings, warnings):
+        rid = self.store.begin_quality(mode, scope, settings, targets)
+        engine = self.store.settings()
+        state = "completed"
+        done = 0
+        reference_metrics = {}
+        try:
+            self.tell(f"🧪 تست کیفیت #{rid} | {mode.upper()} | {len(targets)} خروجی")
+            for message in warnings:
+                self.tell(message)
+            for i, (target, ref) in enumerate(targets, 1):
+                if self._stop.is_set():
+                    state = "stopped"
+                    break
+                try:
+                    status, metrics = measure(target, mode, settings, engine, self._stop.is_set)
+                except Exception as exc:
+                    status, metrics = "FAILED", {"error": type(exc).__name__}
+                if ref:
+                    reference_metrics[target.source_key] = metrics
+                elif target.source_key in reference_metrics:
+                    reference = reference_metrics[target.source_key]
+                    baseline = reference.get("median_ms")
+                    current = metrics.get("median_ms")
+                    metrics["reference_delay_ms"] = baseline
+                    metrics["reference_delta_ms"] = round(current-baseline, 2) if current is not None and baseline is not None else None
+                    for field in ("jitter_ms", "down_mbps", "up_mbps", "udp_loss_pct"):
+                        metrics["reference_"+field] = reference.get(field)
+                self.store.save_quality(rid, i, status, metrics)
+                row = {"source_key": target.source_key, "source_name": target.source_name,
+                       "name": target.name, "port": target.port, "reference": ref, "status": status, **metrics}
+                done += 1
+                message = f"🧪 [{i}/{len(targets)}] #{rid}\n" + quality_line(row, settings)
+                if "reference_delta_ms" in metrics:
+                    message += "\nΔ DIRECT: " + fmt(metrics["reference_delta_ms"], "ms")
+                self.tell(message)
+                previous = self.store.quality_previous(target_identity(target), rid, mode)
+                if status in {"OK", "PARTIAL"} and degradation(previous, metrics, settings["delay_warn_ms"]):
+                    self.tell(f"⚠️ افت تکرارشونده تأخیر | {target.source_name} | {target.port} | "
+                              + fmt(metrics.get("median_ms"), "ms"))
+                if self._stop.is_set() or status == "STOPPED":
+                    state = "stopped"
+                    break
+                if i < len(targets) and self._stop.wait(settings["pause"]):
+                    state = "stopped"
+                    break
+        except Exception as exc:
+            state = "error"
+            log.warning("Quality run failed: %s", type(exc).__name__)
+        finally:
+            self.store.finish_quality(rid, state)
+            rows = self.store.quality_rows(rid)
+            counts = collections.Counter(r["status"] for r in rows)
+            self.tell(f"📊 گزارش کیفیت #{rid} | {mode.upper()} | {state}\n"
+                      f"تست‌شده: {done}/{len(targets)} | OK: {counts['OK']} | PARTIAL: {counts['PARTIAL']}\n"
+                      f"FAILED: {counts['FAILED']} | NOT_TESTED: {counts['NOT_TESTED']}\n"
+                      "فهرست کامل، مقایسه و CSV در گزارش کیفیت.")
+            # Full, grouped report; split by complete lines, never drop untested entries.
+            lines, previous_key = [], None
+            for row in rows:
+                if row["source_key"] != previous_key:
+                    lines.append(f"\n{row['source_name']} ({row['source_key']})")
+                    previous_key = row["source_key"]
+                lines.append(f"{row['sequence']:03d}. {row['port']}{' DIRECT' if row['reference'] else ''} | "
+                             + (f"{row['name']} | " if row["source_key"].startswith("s") else "")
+                             + f"{row['status']} | {fmt(row.get('median_ms'),'ms')} | "
+                               f"J {fmt(row.get('jitter_ms'),'ms')} | Loss {fmt(row.get('udp_loss_pct'),'%')} | "
+                               f"↓ {fmt(row.get('down_mbps'))} ↑ {fmt(row.get('up_mbps'))} Mbps")
+            chunk = ""
+            for line in lines:
+                if len(chunk)+len(line)+1 > 3000:
+                    self.tell(f"📋 کیفیت #{rid}\n"+chunk)
+                    chunk = ""
+                chunk += line+"\n"
+            if chunk:
+                self.tell(f"📋 کیفیت #{rid}\n"+chunk)
+
+    def maybe_schedule_quality(self):
+        settings = self.store.quality_settings()
+        now = time.monotonic()
+        # Initialize all clocks without firing a run after container restart.
+        for mode in MODES:
+            self._quality_scheduled.setdefault(mode, now)
+        if self.running or self.login_active:
+            return False
+        for mode in MODES:
+            interval = settings[f"{mode}_interval"]
+            if not interval or now-self._quality_scheduled[mode] < interval*60:
+                continue
+            self._quality_scheduled[mode] = now
+            started, message = self.start_quality(mode, settings["scope"])
+            if not started:
+                self.tell(message)
+            return started
+        return False
 
     def stop(self):
         if self.running:

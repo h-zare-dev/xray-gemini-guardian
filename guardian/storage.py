@@ -8,13 +8,14 @@ from pathlib import Path
 
 from .config import DATABASE, DEFAULT_SETTINGS
 from .profiles import ProfileStore
+from .quality import QualityStore
 
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-class Store(ProfileStore):
+class Store(ProfileStore, QualityStore):
     def __init__(self, path: Path = DATABASE):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -67,6 +68,7 @@ class Store(ProfileStore):
             for key, value in DEFAULT_SETTINGS.items():
                 db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES (?,?)", (key, value))
             self.migrate_profiles(db)
+            self.migrate_quality(db)
         os.chmod(self.path, 0o600)
 
     def connect(self):

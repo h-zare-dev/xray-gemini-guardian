@@ -74,11 +74,12 @@ def wait_port(port: int, proc: subprocess.Popen, seconds: int) -> bool:
 
 
 @contextlib.contextmanager
-def xray_socks(uri: str, target_port: int, local_port: int, startup: int):
+def xray_socks(uri: str, target_port: int, local_port: int, startup: int, udp=False):
     outbound = outbound_from_url(uri)
     with tempfile.TemporaryDirectory(prefix="guardian-xray-") as directory:
         conf = xray_config(outbound, target_port, local_port)
         conf["inbounds"][0]["listen"] = "127.0.0.1"
+        conf["inbounds"][0]["settings"]["udp"] = bool(udp)
         conf_path = Path(directory) / "config.json"
         conf_path.write_text(json.dumps(conf), encoding="utf8")
         conf_path.chmod(0o600)

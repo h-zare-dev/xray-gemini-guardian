@@ -5,7 +5,7 @@
 [![Python & Docker CI](https://github.com/h-zare-dev/xray-gemini-guardian/actions/workflows/tests.yml/badge.svg)](https://github.com/h-zare-dev/xray-gemini-guardian/actions/workflows/tests.yml)
 ![Python](https://img.shields.io/badge/Python-3.12-blue)
 ![Docker](https://img.shields.io/badge/Deployment-Docker%20Compose-2496ED)
-![Version](https://img.shields.io/badge/Version-0.2.0-orange)
+![Version](https://img.shields.io/badge/Version-0.3.0-orange)
 
 **Xray Gemini Guardian** یک ربات تلگرام خصوصی است که بررسی می‌کند آیا سایت **Gemini واقعاً از مسیر هر خروجی VLESS/Xray پاسخ می‌دهد یا نه**. به‌جای تکیه بر Ping، GeoIP یا بازشدن ظاهری سایت، یک مرورگر واقعی Chrome را از پروکسی هر پورت عبور می‌دهد، پیام آزمایشی ارسال می‌کند، پاسخ دستیار را بررسی می‌کند و نتیجه را همراه با اسکرین‌شات و گزارش ذخیره می‌کند.
 
@@ -655,3 +655,17 @@ GitHub Actions روی Push و PR فقط تست‌های Python و صحت Compose
   <a href="https://github.com/h-zare-dev/xray-gemini-guardian/actions/workflows/tests.yml">CI Status</a> ·
   <a href="https://github.com/h-zare-dev/xray-gemini-guardian/issues">Issues</a>
 </p>
+
+
+## 🧪 کیفیت شبکه (v0.3.0)
+
+از منوی «تست کیفیت شبکه»، یا صفحه هر کانفیگ و پورت، یکی از Quick / Standard / Deep را انتخاب کنید. این تست‌ها مستقل از Gemini هستند؛ Chrome و حساب Google برای اندازه‌گیری کیفیت لازم نیست. برای جلوگیری از تداخل SOCKS، هم‌زمان فقط یک اجرای Gemini یا کیفیت مجاز است. تمام درخواست‌های آزمایشی از SOCKS5h محلی Xray عبور می‌کنند و مسیر مستقیم جایگزین ندارند.
+
+- Quick: نمونه‌گیری HTTPS از Google generate_204، کمینه/میانه/P95 و میانگین اختلاف مطلق بین نمونه‌های متوالی (HTTP jitter)، نرخ شکست HTTP، IP و کشور خروجی از Cloudflare trace.
+- Standard: Quick با نمونه‌های بیشتر، دانلود/آپلود محدود Cloudflare، تأخیر هم‌زمان با انتقال و نمونه‌های UDP STUN.
+- Deep: نمونه‌ها و حجم بیشتر و UDP بیشتر. سرعت حاصل یک انتقال محدود است نه تضمین ظرفیت گیگابیتی.
+- UDP: SOCKS5 UDP ASSOCIATE به STUN عمومی Google؛ نرخ عدم دریافت پاسخ تراکنش UDP رفت‌وبرگشت، نه packet loss یک‌طرفه یا خام WireGuard. اگر هیچ پاسخ معتبر نرسد، N/A (NO_RESPONSE/UNAVAILABLE). HTTP failure جداگانه ثبت می‌شود. UDP jitter اختلاف متوالی RTT است. تأخیر زیر بار فقط برای نمونه‌های کامل‌شده در حین انتقال گزارش می‌شود؛ اگر انتقال خیلی سریع باشد N/A.
+- DIRECT: در صفحه هر VLESS پورت مرجع را ثبت کنید. این پورت باید روی نود واقعاً به outbound مستقیم هدایت شود؛ ربات تنظیمات نود را تغییر نمی‌دهد. در صورت فعال بودن auto_reference، یک بار پیش از پورت‌های همان کانفیگ تست می‌شود. تست مستقل مرجع هم ممکن است. مقایسه Δ DIRECT اختلاف میانه HTTPS مسیر کامل است، نه اندازه‌گیری قطعی سربار WireGuard.
+- Settings: تعداد نمونه، سقف MB دانلود و آپلود هر حالت، timeout، فاصله، سقف حجم کل اجرا، آستانه‌ها و زمان‌بندی اختیاری مستقل سه حالت در SQLite ذخیره می‌شوند. تنظیمات فعلی در ابتدای اجرا snapshot می‌شوند. حجم برنامه‌ریزی‌شده فقط payload اصلی است؛ سربار، درخواست‌های کوچک و UDP جدا هستند. هر سه زمان‌بندی به صورت پیش‌فرض خاموش‌اند و دامنه انتخاب‌شده مشترک است.
+- گزارش‌های کیفیت جدا از Gemini، دارای history، CSV، مرتب‌سازی و جزئیات هر خروجی هستند؛ خطای تست، نتیجه ناقص و داده ناموجود از صفر متمایزند. افت تکرارشونده HTTPS با سابقه همان URI/پورت/نوع تست مقایسه می‌شود. نتیجه گزارش صرفاً از دید سرور Guardian است، نه مسیر گوشی کاربر.
+- ارتقا: همان volume قبلی و Compose را نگه دارید؛ جدول‌های جدید بدون حذف اطلاعات Gemini ایجاد می‌شوند. ابتدا یک تست Quick روی مرجع و یک outbound اجرا کنید؛ سپس Standard/Deep با سقف حجم مناسب. Cloudflare یا STUN ممکن است در برخی خروجی‌ها قابل دسترسی نباشند؛ وضعیت ناقص به‌معنی خرابی قطعی شبکه نیست.

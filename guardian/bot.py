@@ -21,6 +21,7 @@ from .reporting import filtered, summary
 from .sources import fetch_subscription, parse_subscription, validate_subscription_url
 from .profiles import (active_sources, clean_name, parse_ports, sub_name, validate_vless)
 from .storage import Store
+from .quality_ui import QualityUI
 
 log = logging.getLogger(__name__)
 SETTINGS_KEYS = list(EDITABLE_SETTINGS)
@@ -34,7 +35,7 @@ def short(text, maximum=60):
     return text if len(text) <= maximum else text[:maximum - 1] + "…"
 
 
-class GuardianBot:
+class GuardianBot(QualityUI):
     def __init__(self):
         token, admin_ids = bootstrap_credentials()
         self.admin_ids = frozenset(admin_ids)
@@ -69,6 +70,7 @@ class GuardianBot:
     async def schedule_tick(self, context: ContextTypes.DEFAULT_TYPE):
         if self.manager:
             await asyncio.to_thread(self.manager.maybe_schedule)
+            await asyncio.to_thread(self.manager.maybe_schedule_quality)
 
     async def allowed(self, update: Update) -> bool:
         user = update.effective_user
@@ -98,7 +100,7 @@ class GuardianBot:
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self.allowed(update):
             return
-        for key in ("pending", "new_profile", "port_confirmation", "selected", "selection_tag"):
+        for key in ("pending", "new_profile", "port_confirmation", "selected", "selection_tag", "qtag", "qselected"):
             context.user_data.pop(key, None)
         await self.home(update)
 
@@ -116,12 +118,13 @@ class GuardianBot:
             f"🧪 آزمون: {'در حال اجرا ⏳' if running else 'آماده ✅'}\n"
             f"📊 آخرین گزارش: #{latest['id'] if latest else '—'}\n"
             "━━━━━━━━━━━━━━━━━━━━\nملاک قبولی: پاسخ واقعی Gemini Web.",
-            markup([("🧪 تست همه خروجی‌ها", "run:all")],
+            markup([("🧪 تست کیفیت شبکه", "q:home")],
+                   [("🧪 تست همه خروجی‌ها (Gemini)", "run:all")],
                    [("🧪 تست VLESS", "pick:vless:0"), ("🧪 تست Subscription", "pick:subscription:0")],
                    [("🧪 تست منابع انتخابی", "pick:all:0")],
                    [("🔗 مدیریت VLESS", "v:list:0"), ("📡 مدیریت Subscription", "s:list:0")],
                    [("⏹ توقف تست", "run:stop")],
-                   [("📊 گزارش‌ها", "reports"), ("📅 زمان‌بندی", "schedule")],
+                   [("📊 گزارش‌ها", "reports"), ("📅 زمان‌بندی Gemini", "schedule")],
                    [("⚙️ تنظیمات", "settings:0"), ("📋 وضعیت سیستم", "status")],
                    [("🔐 ورود به Google", "login")]))
 
@@ -165,9 +168,12 @@ class GuardianBot:
         await self.view(update,
             f"🔗 <b>{html.escape(p['name'])}</b>\n\n"
             f"{'🟢 فعال' if p['enabled'] else '🔴 غیرفعال'}\n"
-            f"🔑 لینک VLESS: ثبت شده\n🔌 پورت‌ها: {p['active']} فعال / {p['total']} کل",
+            f"🔑 لینک VLESS: ثبت شده\n🔌 پورت‌ها: {p['active']} فعال / {p['total']} کل\n"
+            f"📍 مرجع DIRECT: {self.store.quality_reference(pid) or 'ثبت نشده'}",
             markup([("🧪 تست همه پورت‌ها", f"run:v{pid}")],
                    [("🧪 تست یک پورت", f"v:test:{pid}")],
+                   [("🧪 کیفیت همه پورت‌ها", f"q:mode:v{pid}"), ("🧪 کیفیت یک پورت", f"q:port:{pid}")],
+                   [("📍 تنظیم مرجع DIRECT", f"q:ref:{pid}"), ("🧪 تست DIRECT", f"q:mode:r{pid}")],
                    [("📋 مشاهده لیست پورت‌ها", f"v:ports:{pid}:0")],
                    [("➕ افزودن پورت‌ها", f"v:append:{pid}"), ("🔄 جایگزینی پورت‌ها", f"v:replace:{pid}")],
                    [("🗑 حذف پورت‌ها", f"v:remove:{pid}"), ("🔌 فعال / غیرفعال پورت‌ها", f"v:ports:{pid}:0")],
@@ -186,7 +192,8 @@ class GuardianBot:
             result = STATUS_ICON.get(statuses.get(port), "⚪")
             row = [(f"{'🟢' if enabled else '🔴'} {port} {result}", f"v:ptoggle:{pid}:{port}:{page}")]
             if enabled and p["enabled"]:
-                row.append(("🧪 تست", f"run:v{pid}:{port}"))
+                row.append(("🧪 Gemini", f"run:v{pid}:{port}"))
+                row.append(("🧪 کیفیت", f"q:mode:v{pid}:{port}"))
             row.append(("🗑", f"v:confirmport:{pid}:{port}:{page}"))
             rows.append(row)
         await self.view(update,
@@ -223,6 +230,7 @@ class GuardianBot:
             f"آخرین تازه‌سازی: {html.escape(s['updated_at'] or '—')}\n"
             "لینک حساس در پنل نمایش داده نمی‌شود.",
             markup([("🧪 تست این Subscription", f"run:s{sid}")],
+                   [("🧪 تست کیفیت Subscription", f"q:mode:s{sid}")],
                    [("📋 مشاهده کانفیگ‌های اشتراک", f"s:nodes:{sid}:0")],
                    [("🔄 تازه‌سازی", f"s:refresh:{sid}"), ("✏️ تغییر نام", f"s:name:{sid}")],
                    [("🔴 غیرفعال کردن" if s["enabled"] else "🟢 فعال کردن", f"s:toggle:{sid}")],
@@ -487,6 +495,9 @@ class GuardianBot:
         if action in {"home", "schedule"}:
             context.user_data.pop("selected", None)
             context.user_data.pop("selection_tag", None)
+        if action == "home":
+            context.user_data.pop("qtag", None)
+            context.user_data.pop("qselected", None)
         if action == "noop":
             return
         if action == "home":
@@ -503,6 +514,12 @@ class GuardianBot:
             message = await asyncio.to_thread(self.manager.stop_login)
             await update.effective_chat.send_message(message)
             return await self.login(update)
+        if action.startswith("q:"):
+            try:
+                return await self.quality_button(update, context, action)
+            except (ValueError, OverflowError) as exc:
+                await update.effective_chat.send_message(f"⚠️ {short(str(exc), 180)}")
+                return
         if action.startswith(("v:", "s:", "pick:", "spick:", "choose:", "clear:", "schedule:", "run:")) or action == "schedule":
             if action != "run:stop":
                 try:
@@ -685,6 +702,8 @@ class GuardianBot:
         if not pending:
             return await self.home(update)
         value = (update.message.text or "").strip()
+        if pending.startswith("q."):
+            return await self.quality_input(update, context, pending, value)
         secret = pending in {"v.newuri", "s.add"} or pending.startswith("v.uri.")
         if secret:
             try:
@@ -765,7 +784,7 @@ class GuardianBot:
     async def cancel(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self.allowed(update):
             return
-        for key in ("pending", "new_profile", "port_confirmation", "selected", "selection_tag"):
+        for key in ("pending", "new_profile", "port_confirmation", "selected", "selection_tag", "qtag", "qselected"):
             context.user_data.pop(key, None)
         await update.message.reply_text("✅ عملیات لغو شد.")
         await self.home(update)
