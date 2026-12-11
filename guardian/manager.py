@@ -7,6 +7,7 @@ import logging
 import io
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from .visual_reports import quality_images, gemini_images
+from .telegram_ui import markup as report_markup
 import threading
 import time
 from pathlib import Path
@@ -188,7 +189,7 @@ class RunManager:
         reference_metrics = {}
         progress_messages = {}
         try:
-            self.progress(progress_messages, f"🧪 تست کیفیت #{rid} | {mode.upper()} | 0/{len(targets)}")
+            self.progress(progress_messages, f"🚀 تست سرعت #{rid} | {mode.upper()} | 0/{len(targets)}")
             for message in warnings:
                 self.tell(message)
             for i, (target, ref) in enumerate(targets, 1):
@@ -213,7 +214,7 @@ class RunManager:
                 row = {"source_key": target.source_key, "source_name": target.source_name,
                        "name": target.name, "port": target.port, "reference": ref, "status": status, **metrics}
                 done += 1
-                message = f"🧪 [{i}/{len(targets)}] #{rid}\n" + quality_line(row, settings, mode)
+                message = f"🚀 تست سرعت #{rid}\nپیشرفت: {i}/{len(targets)}\n\n" + quality_line(row, settings, mode)
                 if "reference_delta_ms" in metrics:
                     message += "\nΔ DIRECT: " + fmt(metrics["reference_delta_ms"], "ms")
                 self.progress(progress_messages, message)
@@ -236,16 +237,15 @@ class RunManager:
             counts = collections.Counter(r["status"] for r in rows)
             self.progress(progress_messages,f"🏁 #{rid} | {mode.upper()} | {state} | {done}/{len(targets)}")
             self.charts(quality_images(rows,rid,mode,settings),f"📊 Quality #{rid} / {mode.upper()}")
-            self.tell(f"📊 گزارش کیفیت #{rid} | {mode.upper()} | {state}\n"
-                      f"تست‌شده: {done}/{len(targets)} | OK: {counts['OK']} | PARTIAL: {counts['PARTIAL']}\n"
-                      f"FAILED: {counts['FAILED']} | NOT_TESTED: {counts['NOT_TESTED']}\n\n"
+            self.tell(f"🚀 گزارش سرعت #{rid}\nنوع: {mode.upper()}\nوضعیت: {state}\n\n"
+                      f"تست‌شده: {done}/{len(targets)}\n"
+                      f"✅ کامل: {counts['OK']}\n🟡 ناقص: {counts['PARTIAL']}\n"
+                      f"🔴 ناموفق: {counts['FAILED']}\n⚪ تست‌نشده: {counts['NOT_TESTED']}\n"
+                      f"⏹ متوقف: {counts['STOPPED']}\n\n"
                       +quality_summary(rows,settings)+
                       "\nDelay زمان درخواست HTTPS است، نه پینگ ICMP. رنگ‌ها بر اساس آستانه‌های ثبت‌شده‌اند، نه فاصله جغرافیایی.",
-                      InlineKeyboardMarkup([
-                          [InlineKeyboardButton("📋 جزئیات",callback_data=f"q:report:{rid}:seq:all:0"),
-                           InlineKeyboardButton("📊 نمودار",callback_data=f"q:chart:{rid}:all")],
-                          [InlineKeyboardButton("📄 CSV",callback_data=f"q:csv:{rid}"),
-                           InlineKeyboardButton("🏠 منوی اصلی",callback_data="home")]]))
+                      report_markup([("📊 نمودار",f"q:chart:{rid}:all"),("📋 جزئیات",f"q:report:{rid}:seq:all:0")],
+                                    [("📄 CSV",f"q:csv:{rid}"),("🏠 منوی اصلی","home")]))
 
     def maybe_schedule_quality(self):
         settings = self.store.quality_settings()
@@ -280,7 +280,7 @@ class RunManager:
         state, note = "completed", ""
         bucket_counts = collections.Counter()
         try:
-            self.tell(f"🧪 Gemini Guardian | گزارش #{run_id}\nتعداد خروجی: {len(targets)}\n"
+            self.tell(f"✨ Gemini Guardian | گزارش #{run_id}\nتعداد خروجی: {len(targets)}\n"
                       "در حال بررسی واقعی پاسخ Gemini Web…")
             for warning in warnings:
                 self.tell(warning)
@@ -323,17 +323,15 @@ class RunManager:
             stats = summary({"total": len(targets)}, entries)
             self.charts(gemini_images(entries,run_id),f"📊 Gemini #{run_id}")
             self.tell(
-                f"🏁 گزارش نهایی #{run_id} | {state}\n"
+                f"✨ گزارش Gemini #{run_id}\nوضعیت: {state}\n"
                 f"🧪 تست‌شده: {stats.done}/{stats.total}\n"
                 f"✅ سالم (WEB_OK): {stats.ok}\n"
                 f"🚫 محدودیت منطقه‌ای: {stats.blocked}\n"
                 f"⚠️ خطا/نیازمند بررسی: {stats.review}\n"
                 f"⏳ تست‌نشده: {stats.pending}\n"
                 "📊 فهرست تک‌تک پورت‌ها در بخش گزارش‌ها.",
-                InlineKeyboardMarkup([
-                    [InlineKeyboardButton("📋 جزئیات",callback_data=f"reports:view:{run_id}"),
-                     InlineKeyboardButton("📄 CSV",callback_data=f"reports:csv:{run_id}")],
-                    [InlineKeyboardButton("🏠 منوی اصلی",callback_data="home")]])
+                report_markup([("📋 جزئیات",f"reports:view:{run_id}"),("📄 CSV",f"reports:csv:{run_id}")],
+                              [("🏠 منوی اصلی","home")])
             )
 
     def start_login(self) -> tuple[bool, str]:

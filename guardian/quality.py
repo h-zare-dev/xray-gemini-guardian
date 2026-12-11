@@ -469,13 +469,15 @@ def quality_counts(rows, settings):
 
 def quality_summary(rows, settings):
     counts = quality_counts(rows, settings)
-    delay = [delay_grade(r, settings) for r in rows if not r.get("reference") and r["status"] in {"OK", "PARTIAL"}]
-    jitter = [jitter_grade(r, settings) for r in rows if not r.get("reference") and r["status"] in {"OK", "PARTIAL"}]
-    def counts_line(values):
-        return " | ".join(f"{icon} {values.count(i)}" for i, icon in enumerate(QUALITY_ICONS)) + f" | ⚪ {values.count(None)}"
-    return (f"کیفیت کلی: 🟢 {counts['🟢']} | 🟡 {counts['🟡']} | 🔴 {counts['🔴']} | ⚪ {counts['⚪']}\n"
-            f"Delay: {counts_line(delay)}\nJitter: {counts_line(jitter)}\n"
-            "🟢 خوب | 🟡 متوسط | 🔴 ضعیف | ⚪ نامشخص\n"
+    outputs = [r for r in rows if not r.get("reference")]
+    def distribution_text(name, grader):
+        values = [grader(r, settings) if r["status"] in {"OK", "PARTIAL"} else None for r in outputs]
+        return name + "\n" + "\n".join(f"{icon} {label}: {values.count(i)}"
+            for i, (icon,label) in enumerate(zip(QUALITY_ICONS,("خوب","متوسط","ضعیف")))) + f"\n⚪ نامشخص: {values.count(None)}"
+    return ("ارزیابی کلی خروجی‌ها\n"
+            f"🟢 خوب: {counts['🟢']}\n🟡 متوسط: {counts['🟡']}\n🔴 ضعیف: {counts['🔴']}\n⚪ نامشخص: {counts['⚪']}\n\n"
+            + distribution_text("⏱ تأخیر HTTPS", delay_grade) + "\n\n"
+            + distribution_text("〰️ نوسان HTTPS", jitter_grade) + "\n\n"
             "مرجع DIRECT در شمارش کیفیت خروجی‌ها نیست.")
 
 
@@ -508,15 +510,18 @@ def quality_compact(row, settings, mode, scale):
 def quality_line(row, settings, mode=None):
     name = row["source_name"] + (f" / {row['name']}" if row["source_key"].startswith("s") else "")
     marker = " [DIRECT]" if row["reference"] else ""
-    text = (f"{grade(row, settings)} {name} | {row['port']}{marker} | {row['status']}\n"
-            f"{metric_icon(delay_grade(row, settings))} Delay {fmt(row.get('median_ms'),'ms')} | Min {fmt(row.get('min_ms'),'ms')} | P95 {fmt(row.get('p95_ms'),'ms')}\n"
-            f"{metric_icon(jitter_grade(row, settings))} HTTP jitter {fmt(row.get('jitter_ms'),'ms')} | CF idle {fmt(row.get('cf_idle_ms'),'ms')} | HTTP fail {fmt(row.get('http_failure_pct'),'%')}\n")
+    text = (f"{grade(row, settings)} {name} — {row['port']}{marker}\n"
+            f"وضعیت: {row['status']}\n\n"
+            f"{metric_icon(delay_grade(row, settings))} Delay: {fmt(row.get('median_ms'),'ms')}\n"
+            f"Min: {fmt(row.get('min_ms'),'ms')}\nP95: {fmt(row.get('p95_ms'),'ms')}\n"
+            f"{metric_icon(jitter_grade(row, settings))} HTTP Jitter: {fmt(row.get('jitter_ms'),'ms')}\n"
+            f"CF idle: {fmt(row.get('cf_idle_ms'),'ms')}\nHTTP fail: {fmt(row.get('http_failure_pct'),'%')}\n")
     if mode != "quick":
-        text += (f"UDP loss {fmt(row.get('udp_loss_pct'),'%')} | UDP jitter {fmt(row.get('udp_jitter_ms'),'ms')} ({row.get('udp_state','N/A')})\n"
-                 f"↓ {fmt(row.get('down_mbps'),'Mbps')} | ↑ {fmt(row.get('up_mbps'),'Mbps')}\n"
-                 f"Loaded ↓ {fmt(row.get('down_loaded_ms'),'ms')} ↑ {fmt(row.get('up_loaded_ms'),'ms')}\n"
-                 f"Loaded Δ ↓ {fmt(row.get('down_added_ms'),'ms')} ↑ {fmt(row.get('up_added_ms'),'ms')}\n")
-    return text + f"IP {row.get('exit_ip','N/A')} | {row.get('country','N/A')}"
+        text += (f"UDP loss: {fmt(row.get('udp_loss_pct'),'%')}\nUDP jitter: {fmt(row.get('udp_jitter_ms'),'ms')} ({row.get('udp_state','N/A')})\n"
+                 f"↓ Download: {fmt(row.get('down_mbps'),'Mbps')}\n↑ Upload: {fmt(row.get('up_mbps'),'Mbps')}\n"
+                 f"Loaded ↓: {fmt(row.get('down_loaded_ms'),'ms')}\nLoaded ↑: {fmt(row.get('up_loaded_ms'),'ms')}\n"
+                 f"Loaded Δ ↓: {fmt(row.get('down_added_ms'),'ms')}\nLoaded Δ ↑: {fmt(row.get('up_added_ms'),'ms')}\n")
+    return text + f"IP: {row.get('exit_ip','N/A')}\nCountry: {row.get('country','N/A')}"
 
 
 def quality_report_chunks(rows, settings, mode, max_chars=3000):

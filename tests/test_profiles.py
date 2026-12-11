@@ -146,6 +146,9 @@ class TelegramProfilesTests(unittest.IsolatedAsyncioTestCase):
             await bot.profile_port_list(None, pid, 0)
             keyboard = bot.view.call_args.args[2].inline_keyboard
             callbacks = [b.callback_data for row in keyboard for b in row]
+            self.assertFalse(any(c.startswith(("run:","q:mode:")) for c in callbacks))
+            await bot.test_ports(None, "g", pid, 0)
+            callbacks = [b.callback_data for row in bot.view.call_args.args[2].inline_keyboard for b in row]
             self.assertIn(f"run:v{pid}:2001", callbacks)
             self.assertIn(f"run:v{pid}:2002", callbacks)
             bot.start_scope = AsyncMock()

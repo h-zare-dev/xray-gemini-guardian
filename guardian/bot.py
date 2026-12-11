@@ -22,24 +22,28 @@ from .sources import fetch_subscription, parse_subscription, validate_subscripti
 from .profiles import (active_sources, clean_name, parse_ports, sub_name, validate_vless)
 from .storage import Store
 from .quality_ui import QualityUI
+from .telegram_ui import markup, reply_button
 
 log = logging.getLogger(__name__)
 SETTINGS_KEYS = list(EDITABLE_SETTINGS)
 NAVIGATION = {
     "🏠 منوی اصلی": "home",
-    "🧪 تست کیفیت": "quality_home",
+    "🚀 تست سرعت": "quality_home",
+    "✨ تست Gemini": "gemini_home",
     "🔗 مدیریت VLESS": "profile_list",
     "📡 مدیریت Subscription": "subscription_list",
-    "📊 گزارش کیفیت": "latest_quality",
+    "📊 گزارش سرعت": "latest_quality",
     "📋 گزارش Gemini": "reports",
-    "⚙️ تنظیمات": "settings",
-    "⏹ توقف تست": "stop",
+    "⚙️ تنظیمات": "settings_menu",
+    "🛑 توقف تست": "stop",
 }
+LEGACY_NAVIGATION = {"🧪 تست کیفیت": "quality_home", "📊 گزارش کیفیت": "latest_quality",
+                     "⏹ توقف تست": "stop"}
 
 
 def main_keyboard():
     labels = list(NAVIGATION)
-    return ReplyKeyboardMarkup([labels[i:i+2] for i in range(0,len(labels),2)],
+    return ReplyKeyboardMarkup([[reply_button(x) for x in labels[i:i+2]] for i in range(0,len(labels),2)],
                                resize_keyboard=True, is_persistent=True,
                                one_time_keyboard=False)
 
@@ -49,9 +53,6 @@ def clear_navigation(context):
                 "selection_tag", "qtag", "qselected"):
         context.user_data.pop(key, None)
 
-
-def markup(*rows):
-    return K([[B(text, callback_data=action) for text, action in row] for row in rows])
 
 
 def short(text, maximum=60):
@@ -70,6 +71,8 @@ class GuardianBot(QualityUI):
         self.app.add_handler(CommandHandler("menu", self.start))
         self.app.add_handler(CommandHandler("cancel", self.cancel))
         self.app.add_handler(CommandHandler("quality", self.nav_command))
+        self.app.add_handler(CommandHandler("speed", self.nav_command))
+        self.app.add_handler(CommandHandler("emojiid", self.emoji_id))
         self.app.add_handler(CommandHandler("vless", self.nav_command))
         self.app.add_handler(CommandHandler("reports", self.nav_command))
         self.app.add_handler(CommandHandler("gemini", self.nav_command))
@@ -85,9 +88,9 @@ class GuardianBot(QualityUI):
             app.job_queue.run_repeating(self.schedule_tick, interval=60, first=60)
         try:
             await app.bot.set_my_commands([
-                BotCommand("menu", "منوی اصلی"), BotCommand("quality", "تست کیفیت"),
-                BotCommand("vless", "مدیریت VLESS"), BotCommand("reports", "گزارش کیفیت"),
-                BotCommand("gemini", "گزارش Gemini"), BotCommand("stop", "توقف تست"),
+                BotCommand("menu", "منوی اصلی"), BotCommand("speed", "تست سرعت"),
+                BotCommand("vless", "مدیریت VLESS"), BotCommand("reports", "گزارش سرعت"),
+                BotCommand("gemini", "تست Gemini"), BotCommand("stop", "توقف تست"),
                 BotCommand("cancel", "لغو فرم")])
         except Exception:
             log.warning("Telegram command menu unavailable")
@@ -145,10 +148,19 @@ class GuardianBot(QualityUI):
         if not await self.allowed(update):
             return
         command = update.message.text.split()[0].split("@")[0].lstrip("/")
-        action = {"quality": "quality_home", "vless": "profile_list",
-                  "reports": "latest_quality", "gemini": "reports", "stop": "stop"}.get(command)
+        action = {"quality": "quality_home", "speed": "quality_home", "vless": "profile_list",
+                  "reports": "latest_quality", "gemini": "gemini_home", "stop": "stop"}.get(command)
         if action:
             return await self.navigate(update, context, action)
+
+    async def emoji_id(self, update, context):
+        if not await self.allowed(update):
+            return
+        message = update.message.reply_to_message
+        ids = [e.custom_emoji_id for e in ((message.entities or ()) + (message.caption_entities or ()))
+               if e.type == "custom_emoji"] if message else []
+        await update.message.reply_text("\n".join(ids) if ids else
+            "به پیامی که Custom Emoji دارد Reply کنید و /emojiid را بفرستید.")
 
     async def navigate(self, update, context, action):
         clear_navigation(context)
@@ -168,25 +180,75 @@ class GuardianBot(QualityUI):
         profiles = self.store.profiles()
         subs = self.store.list_subscriptions()
         active = [p for p in profiles if p["enabled"]]
-        latest = self.store.latest_run()
         running = self.manager.running if self.manager else False
         await self.view(update,
-            "🛡 <b>XRAY GEMINI GUARDIAN</b>\n━━━━━━━━━━━━━━━━━━━━\n"
-            f"🔗 کانفیگ‌های VLESS: {len(active)} فعال / {len(profiles)} کل\n"
-            f"🔌 پورت‌های فعال: {sum(p['active'] for p in active)}\n"
-            f"📡 سابسکریپشن‌ها: {sum(s['enabled'] for s in subs)} فعال / {len(subs)} کل\n"
-            f"🧪 آزمون: {'در حال اجرا ⏳' if running else 'آماده ✅'}\n"
-            f"📊 آخرین گزارش: #{latest['id'] if latest else '—'}\n"
-            "━━━━━━━━━━━━━━━━━━━━\nملاک قبولی: پاسخ واقعی Gemini Web.",
-            markup([("🧪 تست کیفیت شبکه", "q:home")],
-                   [("🧪 تست همه خروجی‌ها (Gemini)", "run:all")],
-                   [("🧪 تست VLESS", "pick:vless:0"), ("🧪 تست Subscription", "pick:subscription:0")],
-                   [("🧪 تست منابع انتخابی", "pick:all:0")],
+            "🛡 <b>GUARDIAN</b>\n\n"
+            f"وضعیت: {'در حال اجرا ⏳' if running else 'آماده ✅'}\n"
+            f"🔗 منابع VLESS: {len(active)} فعال از {len(profiles)}\n"
+            f"🔌 پورت فعال: {sum(p['active'] for p in active)}\n"
+            f"📡 اشتراک فعال: {sum(s['enabled'] for s in subs)}\n\n"
+            "بخش موردنظر را انتخاب کنید.",
+            markup([("🚀 تست سرعت", "q:home"), ("✨ تست Gemini", "g:home")],
                    [("🔗 مدیریت VLESS", "v:list:0"), ("📡 مدیریت Subscription", "s:list:0")],
-                   [("⏹ توقف تست", "run:stop")],
-                   [("📊 گزارش‌ها", "reports"), ("📅 زمان‌بندی Gemini", "schedule")],
-                   [("⚙️ تنظیمات", "settings:0"), ("📋 وضعیت سیستم", "status")],
-                   [("🔐 ورود به Google", "login")]))
+                   [("📊 گزارش سرعت", "q:latest"), ("📋 گزارش Gemini", "reports")],
+                   [("⚙️ تنظیمات", "settings:home"), ("📋 وضعیت سیستم", "status")],
+                   [("🛑 توقف تست", "run:stop")]))
+
+    async def gemini_home(self, update):
+        await self.view(update, "✨ <b>تست Gemini</b>\n\n"
+                        "بررسی پاسخ واقعی Gemini Web.\nمنبع یا پورت موردنظر را انتخاب کنید.",
+                        markup([("✨ همه خروجی‌ها", "run:all")],
+                               [("✨ انتخاب VLESS", "test:g:vless:0"), ("✨ انتخاب اشتراک", "test:g:subscription:0")],
+                               [("✨ چند منبع انتخابی", "pick:all:0")],
+                               [("📋 آخرین گزارش Gemini", "reports"), ("📚 تاریخچه Gemini", "reports:history")],
+                               [("⚙️ تنظیمات Gemini", "settings:0"), ("📅 زمان‌بندی Gemini", "schedule")],
+                               [("🔐 ورود به Google", "login")],
+                               [("🛑 توقف تست", "run:stop"), ("🏠 منوی اصلی", "home")]))
+
+    async def settings_menu(self, update):
+        await self.view(update, "⚙️ <b>تنظیمات</b>\n\nتنظیمات هر آزمون مستقل است.",
+                        markup([("🚀 تنظیمات تست سرعت", "q:settings:0")],
+                               [("✨ تنظیمات Gemini", "settings:0")],
+                               [("🏠 منوی اصلی", "home")]))
+
+    async def test_sources(self, update, kind, scope, page=0):
+        items = [(key,name) for key,name in active_sources(self.store).items()
+                 if key.startswith("v" if scope=="vless" else "s")]
+        visible, nav = self.page_rows(items,page,f"test:{kind}:{scope}")
+        icon = "🚀" if kind=="q" else "✨"
+        rows = [[(f"{icon} {short(name,40)}",f"test:{kind}:source:{key}")] for key,name in visible]
+        await self.view(update, f"{icon} <b>انتخاب منبع آزمون</b>\n\n"
+                        "یک منبع را انتخاب کنید." if items else "منبع فعالی وجود ندارد.",
+                        markup(*rows,nav,[("🔙 بازگشت","q:home" if kind=="q" else "g:home")],
+                               [("🏠 منوی اصلی","home")]))
+
+    async def test_source(self, update, kind, key):
+        names = active_sources(self.store)
+        if key not in names:
+            raise ValueError("منبع فعال پیدا نشد.")
+        icon = "🚀" if kind=="q" else "✨"
+        rows = [[(f"{icon} همه خروجی‌ها",f"q:mode:{key}" if kind=="q" else f"run:{key}")]]
+        if key.startswith("v"):
+            pid=int(key[1:])
+            rows.append([(f"{icon} یک پورت",f"test:{kind}:ports:{pid}:0")])
+            if kind=="q" and self.store.quality_reference(pid):
+                rows.append([("🚀 تست DIRECT",f"q:mode:r{pid}")])
+        await self.view(update,f"{icon} <b>{html.escape(names[key])}</b>\n\nنوع انتخاب را مشخص کنید.",
+                        markup(*rows,[("🔙 بازگشت",f"test:{kind}:{'vless' if key.startswith('v') else 'subscription'}:0")],
+                               [("🏠 منوی اصلی","home")]))
+
+    async def test_ports(self,update,kind,pid,page):
+        p=self.store.profile(pid)
+        if not p["enabled"]:
+            raise ValueError("منبع غیرفعال است.")
+        ports=[port for port,enabled in self.store.profile_ports(pid) if enabled]
+        visible,nav=self.page_rows(ports,page,f"test:{kind}:ports:{pid}",12)
+        icon="🚀" if kind=="q" else "✨"
+        buttons=[(f"{icon} {port}",f"q:mode:v{pid}:{port}" if kind=="q" else f"run:v{pid}:{port}") for port in visible]
+        await self.view(update,f"{icon} <b>{html.escape(p['name'])}</b>\n\nپورت فعال موردنظر را انتخاب کنید.",
+                        markup(*[buttons[i:i+2] for i in range(0,len(buttons),2)],nav,
+                               [("🔙 بازگشت",f"test:{kind}:source:v{pid}")],[("🏠 منوی اصلی","home")]))
+
 
     async def status(self, update: Update):
         latest = self.store.latest_run()
@@ -199,7 +261,7 @@ class GuardianBot(QualityUI):
             f"🔹 آخرین آزمون: {latest['state'] if latest else 'هنوز اجرا نشده'}\n\n"
             "⚠️ مشکل حساب Google نتیجه‌ای درباره سلامت IP نیست.\n"
             "🔒 هیچ دستور تغییری به Xray یا PasarGuard ارسال نمی‌شود.",
-            markup([("🧪 تست همه خروجی‌ها", "run:all"), ("⏹ توقف تست", "run:stop")],
+            markup([("🛑 توقف تست", "run:stop")],
                    [("🏠 منوی اصلی", "home")]))
 
     @staticmethod
@@ -230,10 +292,7 @@ class GuardianBot(QualityUI):
             f"{'🟢 فعال' if p['enabled'] else '🔴 غیرفعال'}\n"
             f"🔑 لینک VLESS: ثبت شده\n🔌 پورت‌ها: {p['active']} فعال / {p['total']} کل\n"
             f"📍 مرجع DIRECT: {self.store.quality_reference(pid) or 'ثبت نشده'}",
-            markup([("🧪 تست همه پورت‌ها", f"run:v{pid}")],
-                   [("🧪 تست یک پورت", f"v:test:{pid}")],
-                   [("🧪 کیفیت همه پورت‌ها", f"q:mode:v{pid}"), ("🧪 کیفیت یک پورت", f"q:port:{pid}")],
-                   [("📍 تنظیم مرجع DIRECT", f"q:ref:{pid}"), ("🧪 تست DIRECT", f"q:mode:r{pid}")],
+            markup([("📍 تنظیم مرجع DIRECT", f"q:ref:{pid}")],
                    [("📋 مشاهده لیست پورت‌ها", f"v:ports:{pid}:0")],
                    [("➕ افزودن پورت‌ها", f"v:append:{pid}"), ("🔄 جایگزینی پورت‌ها", f"v:replace:{pid}")],
                    [("🗑 حذف پورت‌ها", f"v:remove:{pid}"), ("🔌 فعال / غیرفعال پورت‌ها", f"v:ports:{pid}:0")],
@@ -251,9 +310,6 @@ class GuardianBot(QualityUI):
         for port, enabled in visible:
             result = STATUS_ICON.get(statuses.get(port), "⚪")
             row = [(f"{'🟢' if enabled else '🔴'} {port} {result}", f"v:ptoggle:{pid}:{port}:{page}")]
-            if enabled and p["enabled"]:
-                row.append(("🧪 Gemini", f"run:v{pid}:{port}"))
-                row.append(("🧪 کیفیت", f"q:mode:v{pid}:{port}"))
             row.append(("🗑", f"v:confirmport:{pid}:{port}:{page}"))
             rows.append(row)
         await self.view(update,
@@ -261,8 +317,7 @@ class GuardianBot(QualityUI):
             f"🔌 {p['active']} فعال / {len(ports)} کل\n"
             "علامت دوم آخرین نتیجه ثبت‌شده است؛ ⚪ هنوز تست نشده.\n"
             "روی شماره پورت بزنید تا فعال یا غیرفعال شود.",
-            markup(*rows, nav, [("🧪 تست همه پورت‌ها", f"run:v{pid}")],
-                   [("🧪 تست یک پورت", f"v:test:{pid}")], [("🔙 بازگشت", f"v:view:{pid}")]))
+            markup(*rows, nav, [("🔙 بازگشت", f"v:view:{pid}")], [("🏠 منوی اصلی","home")]))
 
     async def subscription_list(self, update, page=0):
         items = self.store.list_subscriptions()
@@ -289,9 +344,7 @@ class GuardianBot(QualityUI):
             f"🔗 کانفیگ‌های ذخیره‌شده: {s['nodes']}\n"
             f"آخرین تازه‌سازی: {html.escape(s['updated_at'] or '—')}\n"
             "لینک حساس در پنل نمایش داده نمی‌شود.",
-            markup([("🧪 تست این Subscription", f"run:s{sid}")],
-                   [("🧪 تست کیفیت Subscription", f"q:mode:s{sid}")],
-                   [("📋 مشاهده کانفیگ‌های اشتراک", f"s:nodes:{sid}:0")],
+            markup([("📋 مشاهده کانفیگ‌های اشتراک", f"s:nodes:{sid}:0")],
                    [("🔄 تازه‌سازی", f"s:refresh:{sid}"), ("✏️ تغییر نام", f"s:name:{sid}")],
                    [("🔴 غیرفعال کردن" if s["enabled"] else "🟢 فعال کردن", f"s:toggle:{sid}")],
                    [("🗑 حذف اشتراک", f"s:confirmdelete:{sid}")],
@@ -305,7 +358,6 @@ class GuardianBot(QualityUI):
         await self.view(update, f"📋 <b>{html.escape(sub_name(s))}</b>\n"
                         f"تعداد: {len(nodes)}\n\n" + (lines or "هنوز کانفیگی ذخیره نشده است."),
                         markup(nav, [("🔄 تازه‌سازی", f"s:refresh:{sid}")],
-                               [("🧪 تست این Subscription", f"run:s{sid}")],
                                [("🔙 بازگشت", f"s:view:{sid}")]))
 
     async def refresh_subscriptions(self, update, subs):
@@ -341,7 +393,7 @@ class GuardianBot(QualityUI):
             label = f"{'☑️' if key in selected else '⬜'} {icon} {short(name, 30)}"
             row = [(label, f"choose:{scope}:{key}:{page}:{int(scheduled)}")]
             if not scheduled:
-                row.append(("🧪 تست", f"run:{key}"))
+                row.append(("✨ تست", f"run:{key}"))
             rows.append(row)
         if scheduled:
             rows.append([("📅 انتخاب همه VLESS", "schedule:set:vless"),
@@ -349,12 +401,12 @@ class GuardianBot(QualityUI):
             rows.append([("📅 انتخاب هر دو بخش", "schedule:set:all")])
             rows.append([("✅ ذخیره انتخاب‌ها", "schedule:selected")])
         else:
-            rows.append([("🧪 تست همه این بخش", f"run:{scope}")])
-            rows.append([("🧪 تست موارد انتخاب‌شده", "run:selected")])
+            rows.append([("✨ تست همه این بخش", f"run:{scope}")])
+            rows.append([("✨ تست موارد انتخاب‌شده", "run:selected")])
         rows.extend([nav, [("🔄 پاک کردن انتخاب‌ها", f"clear:{scope}:{int(scheduled)}")],
-                     [("🔙 بازگشت", "schedule" if scheduled else "home")]])
+                     [("🔙 بازگشت", "schedule" if scheduled else "g:home")]])
         await self.view(update,
-            f"{'📅' if scheduled else '🧪'} <b>انتخاب منابع</b>\n"
+            f"{'📅' if scheduled else '✨'} <b>انتخاب منابع</b>\n"
             f"تعداد انتخاب‌شده: {len(selected)}\nبرای انتخاب چند مورد روی نام‌ها بزنید.",
             markup(*rows))
 
@@ -376,7 +428,7 @@ class GuardianBot(QualityUI):
         await update.effective_chat.send_message("🧪 در حال آماده‌سازی خروجی‌های انتخاب‌شده…")
         _, message = await asyncio.to_thread(self.manager.start, scope=scope, port=port)
         await update.effective_chat.send_message(message)
-        return await self.home(update)
+        return await self.gemini_home(update)
 
     async def settings(self, update: Update, page: int):
         page = max(0, min(page, (len(SETTINGS_KEYS) - 1) // 6))
@@ -391,7 +443,7 @@ class GuardianBot(QualityUI):
         values = "\n".join(
             f"• {html.escape(EDITABLE_SETTINGS[k][0])}: <code>{html.escape(self.store.get(k))}</code>"
             for k in keys)
-        await self.view(update, "⚙️ <b>تنظیمات تست</b>\n\n" + values +
+        await self.view(update, "⚙️ <b>تنظیمات Gemini</b>\n\n" + values +
                         "\n\nبرای تغییر، روی دکمه همان گزینه بزنید. همه تغییرها پایدارند.",
                         markup(*rows))
 
@@ -469,12 +521,14 @@ class GuardianBot(QualityUI):
              ("🏠 منوی اصلی", "home")]
         ]
         await self.view(update,
-            f"📊 <b>گزارش #{run['id']}</b>\n"
+            f"✨ <b>گزارش Gemini #{run['id']}</b>\n"
             f"وضعیت: {html.escape(run['state'])}\n"
             f"شروع: <code>{run['started_at']}</code>\n"
-            f"🧪 تست‌شده: {stats.done}/{stats.total}\n"
-            f"✅ سالم: {stats.ok} | 🚫 منطقه‌ای: {stats.blocked}\n"
-            f"⚠️ نیازمند بررسی: {stats.review} | ⏳ باقی: {stats.pending}\n\n"
+            f"✨ تست‌شده: {stats.done}/{stats.total}\n"
+            f"✅ سالم: {stats.ok}\n"
+            f"🚫 محدودیت منطقه‌ای: {stats.blocked}\n"
+            f"⚠️ نیازمند بررسی: {stats.review}\n"
+            f"⏳ باقی: {stats.pending}\n\n"
             f"منبع: {html.escape(short(subset[0].get('source_name') or 'گزارش قدیمی', 48)) if source and subset else 'همه'}\n"
             f"<b>فهرست {html.escape(status_group)} ({len(selected)} مورد):</b>\n"
             + sample,
@@ -562,6 +616,25 @@ class GuardianBot(QualityUI):
             return
         if action == "home":
             return await self.home(update)
+        if action == "g:home":
+            return await self.gemini_home(update)
+        if action == "settings:home":
+            return await self.settings_menu(update)
+        if action.startswith("test:"):
+            try:
+                _,kind,op,*args = action.split(":")
+                if kind not in {"q","g"}:
+                    raise ValueError("نوع آزمون نامعتبر.")
+                if op in {"vless","subscription"}:
+                    return await self.test_sources(update,kind,op,int(args[0]))
+                if op=="source":
+                    return await self.test_source(update,kind,args[0])
+                if op=="ports":
+                    return await self.test_ports(update,kind,int(args[0]),int(args[1]))
+                raise ValueError("گزینه نامعتبر.")
+            except (ValueError,IndexError) as exc:
+                await update.effective_chat.send_message(f"⚠️ {short(str(exc),150)}")
+                return
         if action == "status":
             return await self.status(update)
         if action == "login":
@@ -759,8 +832,8 @@ class GuardianBot(QualityUI):
         if not await self.allowed(update):
             return
         value = (update.message.text or "").strip()
-        if value in NAVIGATION:
-            return await self.navigate(update, context, NAVIGATION[value])
+        if value in NAVIGATION or value in LEGACY_NAVIGATION:
+            return await self.navigate(update, context, NAVIGATION.get(value) or LEGACY_NAVIGATION[value])
         pending = context.user_data.get("pending")
         if not pending:
             return await self.home(update)
