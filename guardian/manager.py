@@ -6,6 +6,8 @@ import collections
 import logging
 import io
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import BadRequest
+from .telegram_ui import has_custom, plain_markup, disable_custom
 from .visual_reports import quality_images, gemini_images
 from .telegram_ui import markup as report_markup
 import threading
@@ -16,6 +18,8 @@ from .checker import ACCOUNT_STATES, BrowserChecker
 from .config import REPORT_DIR
 from .reporting import STATUS_ICON, bucket, full_report_chunks, progress_message, summary
 from .profiles import select_targets
+from .lifecycle import keep_error_photo, scheduled_scope
+from .report_menu import report_buttons
 from .quality import (MODES, quality_targets, planned_mb, measure, quality_line,
                       target_identity, degradation, fmt, quality_summary, quality_report_chunks)
 from .storage import Store
@@ -36,6 +40,7 @@ class RunManager:
         self._last_scheduled = 0.0
         self._quality_scheduled = {}
         self._quality_kind = None
+        self.current_progress = ""
 
     @property
     def running(self) -> bool:
@@ -46,11 +51,15 @@ class RunManager:
         return bool(self._login_proc and self._login_proc.poll() is None)
 
     async def _send_text_to_admins(self, message: str, markup=None):
-        results = await asyncio.gather(
-            *(self.bot.send_message(chat_id=admin_id, text=message, **({"reply_markup":markup} if markup else {}))
-              for admin_id in self.admin_ids),
-            return_exceptions=True,
-        )
+        async def send(admin_id):
+            try:
+                return await self.bot.send_message(chat_id=admin_id,text=message,**({"reply_markup":markup} if markup else {}))
+            except BadRequest:
+                if not has_custom(markup):
+                    raise
+                disable_custom()
+                return await self.bot.send_message(chat_id=admin_id,text=message,reply_markup=plain_markup(markup))
+        results=await asyncio.gather(*(send(a) for a in self.admin_ids),return_exceptions=True)
         for admin_id, result in zip(self.admin_ids, results):
             if isinstance(result, BaseException):
                 log.warning("Telegram text delivery failed for admin %d: %s",
@@ -86,9 +95,9 @@ class RunManager:
             try:
                 mid = messages.get(admin_id)
                 if mid:
-                    await self.bot.edit_message_text(chat_id=admin_id,message_id=mid,text=text)
+                    await self.bot.edit_message_text(chat_id=admin_id,message_id=mid,text=text,reply_markup=report_markup([("🛑 توقف تست","run:stop")]) if not text.startswith("🏁") else None)
                 else:
-                    msg = await self.bot.send_message(chat_id=admin_id,text=text)
+                    msg = await self.bot.send_message(chat_id=admin_id,text=text,reply_markup=report_markup([("🛑 توقف تست","run:stop")]) if not text.startswith("🏁") else None)
                     messages[admin_id]=msg.message_id
             except Exception:
                 # A deleted/expired progress message is recreated next time.
@@ -96,6 +105,7 @@ class RunManager:
         await asyncio.gather(*(one(a) for a in self.admin_ids))
 
     def progress(self, messages, text):
+        self.current_progress = "\n".join(text.splitlines()[:2])[:160]
         try:
             asyncio.run_coroutine_threadsafe(self._update_progress(messages,text),self.loop).result(timeout=15)
         except Exception:
@@ -126,7 +136,7 @@ class RunManager:
         except Exception:
             pass
 
-    def start(self, targets=None, scope=None, port=None) -> tuple[bool, str]:
+    def start(self, targets=None, scope=None, port=None, scheduled=False) -> tuple[bool, str]:
         with self._lock:
             if self.login_active:
                 return False, "🔐 ابتدا پنجره ورود به Google را ببندید."
@@ -134,8 +144,11 @@ class RunManager:
                 return False, "⏳ یک آزمون در حال اجراست."
             warnings = []
             try:
+                scope = scope or self.store.schedule_scope()
+                if scheduled:
+                    scope = scheduled_scope(self.store,scope,warnings)
                 selected = (list(targets) if targets is not None else
-                            select_targets(self.store, scope or self.store.schedule_scope(), port,
+                            select_targets(self.store, scope, port,
                                            warnings=warnings))
             except ValueError as exc:
                 return False, str(exc)
@@ -148,15 +161,17 @@ class RunManager:
             self._thread.start()
             return True, f"🧪 تست {len(selected)} خروجی شروع شد."
 
-    def start_quality(self, mode, scope, port=None, reference_only=False):
+    def start_quality(self, mode, scope, port=None, reference_only=False, targets=None, scheduled=False):
         if mode not in MODES:
-            return False, "نوع تست کیفیت نامعتبر."
+            return False, "نوع تست سرعت نامعتبر."
         with self._lock:
             if self.running or self.login_active:
                 return False, "⏳ ابتدا آزمون جاری یا مرورگر ورود را ببندید."
             settings = self.store.quality_settings()
             warnings = []
             try:
+                if scheduled:
+                    scope=scheduled_scope(self.store,scope,warnings)
                 if reference_only:
                     from .profiles import ScopedTarget
                     if not scope.startswith("v"):
@@ -167,7 +182,9 @@ class RunManager:
                         raise ValueError("ابتدا پورت مرجع DIRECT را ثبت و کانفیگ را فعال کنید.")
                     selected = [(ScopedTarget(p["name"], p["uri"], ref, scope, p["name"], p["revision"]), True)]
                 else:
-                    selected = quality_targets(self.store, scope, port, settings, warnings)
+                    selected = quality_targets(self.store, scope, port, settings, warnings, selected=targets)
+                if not selected:
+                    raise ValueError("هیچ پورتی انتخاب نشده است.")
                 mb = planned_mb(mode, settings, len(selected))
                 if mb > settings["max_run_mb"]:
                     raise ValueError(f"حجم برنامه‌ریزی‌شده {mb} MB بیش از سقف {settings['max_run_mb']} MB است.")
@@ -244,8 +261,7 @@ class RunManager:
                       f"⏹ متوقف: {counts['STOPPED']}\n\n"
                       +quality_summary(rows,settings)+
                       "\nDelay زمان درخواست HTTPS است، نه پینگ ICMP. رنگ‌ها بر اساس آستانه‌های ثبت‌شده‌اند، نه فاصله جغرافیایی.",
-                      report_markup([("📊 نمودار",f"q:chart:{rid}:all"),("📋 جزئیات",f"q:report:{rid}:seq:all:0")],
-                                    [("📄 CSV",f"q:csv:{rid}"),("🏠 منوی اصلی","home")]))
+                      report_buttons("q",rid,rows,settings))
 
     def maybe_schedule_quality(self):
         settings = self.store.quality_settings()
@@ -260,7 +276,7 @@ class RunManager:
             if not interval or now-self._quality_scheduled[mode] < interval*60:
                 continue
             self._quality_scheduled[mode] = now
-            started, message = self.start_quality(mode, settings["scope"])
+            started, message = self.start_quality(mode, settings["scope"],scheduled=True)
             if not started:
                 self.tell(message)
             return started
@@ -279,16 +295,16 @@ class RunManager:
         checker = BrowserChecker(settings, folder)
         state, note = "completed", ""
         bucket_counts = collections.Counter()
+        messages={}
         try:
-            self.tell(f"✨ Gemini Guardian | گزارش #{run_id}\nتعداد خروجی: {len(targets)}\n"
-                      "در حال بررسی واقعی پاسخ Gemini Web…")
+            self.progress(messages,f"✨ تست جمنای #{run_id}\nپیشرفت: 0/{len(targets)}")
             for warning in warnings:
                 self.tell(warning)
             for index, target in enumerate(targets, 1):
                 if self._stop.is_set():
                     state, note = "stopped", "Stopped by administrator"
                     break
-                result = checker.probe(target, index, self._stop.is_set)
+                result = keep_error_photo(folder,index,target.port,checker.probe(target, index, self._stop.is_set))
                 if result.status == "STOPPED":
                     state, note = "stopped", "Stopped by administrator"
                     break
@@ -297,11 +313,10 @@ class RunManager:
                                       result.detail, result.attempts, result.screenshot)
                 # Every result is sent immediately, including WEB_OK.
                 # A failed port in the middle of five successes is never hidden.
-                self.tell(progress_message(index, target, result,
+                self.progress(messages,progress_message(index, target, result,
                                            bucket_counts, len(targets)))
                 policy = settings.get("SCREENSHOT_SEND", "on_error")
-                if result.screenshot and (policy == "all" or
-                    (policy == "on_error" and result.status != "WEB_OK")):
+                if result.screenshot and policy != "none" and result.status != "WEB_OK":
                     self.send_photo(result.screenshot,
                                     f"📸 #{run_id} | {getattr(target, 'source_name', '')} | {target.name[:80]} | {target.port} | {result.status}")
                 if result.status in ACCOUNT_STATES and settings.get("STOP_ON_ACCOUNT_ISSUE") == "true":
@@ -321,17 +336,17 @@ class RunManager:
             self.store.finish_run(run_id, state, note)
             entries = self.store.run_entries(run_id)
             stats = summary({"total": len(targets)}, entries)
-            self.charts(gemini_images(entries,run_id),f"📊 Gemini #{run_id}")
+            self.progress(messages,f"🏁 تست جمنای #{run_id}\nوضعیت: {state}\n{stats.done}/{stats.total}")
+            self.charts(gemini_images(entries,run_id),f"📊 جمنای #{run_id}")
             self.tell(
-                f"✨ گزارش Gemini #{run_id}\nوضعیت: {state}\n"
+                f"✨ گزارش جمنای #{run_id}\nوضعیت: {state}\n"
                 f"🧪 تست‌شده: {stats.done}/{stats.total}\n"
                 f"✅ سالم (WEB_OK): {stats.ok}\n"
                 f"🚫 محدودیت منطقه‌ای: {stats.blocked}\n"
                 f"⚠️ خطا/نیازمند بررسی: {stats.review}\n"
                 f"⏳ تست‌نشده: {stats.pending}\n"
                 "📊 فهرست تک‌تک پورت‌ها در بخش گزارش‌ها.",
-                report_markup([("📋 جزئیات",f"reports:view:{run_id}"),("📄 CSV",f"reports:csv:{run_id}")],
-                              [("🏠 منوی اصلی","home")])
+                report_buttons("g",run_id,entries)
             )
 
     def start_login(self) -> tuple[bool, str]:
@@ -382,7 +397,7 @@ class RunManager:
         if now - self._last_scheduled < minutes * 60:
             return False
         self._last_scheduled = now
-        started, message = self.start()
+        started, message = self.start(scheduled=True)
         if not started:
             self.tell(message)
         return started

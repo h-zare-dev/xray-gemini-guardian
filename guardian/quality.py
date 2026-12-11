@@ -165,9 +165,9 @@ def target_identity(t):
     return hashlib.sha256(f"{t.source_key}\0{t.uri}\0{t.port}\0{getattr(t,'source_revision',0)}".encode()).hexdigest()
 
 
-def quality_targets(store, scope, port=None, settings=None, warnings=None):
+def quality_targets(store, scope, port=None, settings=None, warnings=None, selected=None):
     settings = settings or store.quality_settings()
-    selected = select_targets(store, scope, port, warnings=warnings)
+    selected = select_targets(store, scope, port, warnings=warnings) if selected is None else list(selected)
     refs = {}
     if settings["auto_reference"]:
         for t in selected:

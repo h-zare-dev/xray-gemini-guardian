@@ -156,8 +156,9 @@ class BrowserChecker:
                                 # capture what the headful browser actually showed.
                                 image_path = self.report_dir / f"{index:04d}_{target.port}_try{attempt}.png"
                                 try:
-                                    page.screenshot(path=str(image_path), timeout=10000, full_page=True)
-                                    image = str(image_path)
+                                    if status != "WEB_OK":
+                                        page.screenshot(path=str(image_path), timeout=10000, full_page=True)
+                                        image = str(image_path)
                                 except Exception:
                                     pass
                         finally:
