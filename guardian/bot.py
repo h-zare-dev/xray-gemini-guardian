@@ -12,6 +12,7 @@ from telegram import InlineKeyboardButton as B
 from telegram import InlineKeyboardMarkup as K
 from telegram import Update, BotCommand, ReplyKeyboardMarkup
 from telegram.constants import ChatType
+from telegram.error import BadRequest
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
 from telegram.ext import MessageHandler, filters
 
@@ -22,7 +23,7 @@ from .sources import fetch_subscription, parse_subscription, validate_subscripti
 from .profiles import (active_sources, clean_name, parse_ports, sub_name, validate_vless)
 from .storage import Store
 from .quality_ui import QualityUI
-from .telegram_ui import markup, reply_button
+from .telegram_ui import markup, reply_button, strip_icon, has_custom, plain_markup, disable_custom
 
 log = logging.getLogger(__name__)
 SETTINGS_KEYS = list(EDITABLE_SETTINGS)
@@ -30,20 +31,23 @@ NAVIGATION = {
     "🏠 منوی اصلی": "home",
     "🚀 تست سرعت": "quality_home",
     "✨ تست Gemini": "gemini_home",
-    "🔗 مدیریت VLESS": "profile_list",
-    "📡 مدیریت Subscription": "subscription_list",
     "📊 گزارش سرعت": "latest_quality",
     "📋 گزارش Gemini": "reports",
+    "📅 زمان‌بندی": "schedule_menu",
     "⚙️ تنظیمات": "settings_menu",
+    "📋 وضعیت سیستم": "status",
     "🛑 توقف تست": "stop",
 }
 LEGACY_NAVIGATION = {"🧪 تست کیفیت": "quality_home", "📊 گزارش کیفیت": "latest_quality",
-                     "⏹ توقف تست": "stop"}
+                     "⏹ توقف تست": "stop", "🔗 مدیریت VLESS": "profile_list",
+                     "📡 مدیریت Subscription": "subscription_list"}
+NAV_ALIASES = {strip_icon(label): action for label,action in NAVIGATION.items()}
 
 
 def main_keyboard():
     labels = list(NAVIGATION)
-    return ReplyKeyboardMarkup([[reply_button(x) for x in labels[i:i+2]] for i in range(0,len(labels),2)],
+    rows = [labels[1:3], labels[3:5], labels[5:7], [labels[0], labels[7]], [labels[8]]]
+    return ReplyKeyboardMarkup([[reply_button(x) for x in row] for row in rows],
                                resize_keyboard=True, is_persistent=True,
                                one_time_keyboard=False)
 
@@ -72,6 +76,7 @@ class GuardianBot(QualityUI):
         self.app.add_handler(CommandHandler("cancel", self.cancel))
         self.app.add_handler(CommandHandler("quality", self.nav_command))
         self.app.add_handler(CommandHandler("speed", self.nav_command))
+        self.app.add_handler(CommandHandler("schedule", self.nav_command))
         self.app.add_handler(CommandHandler("emojiid", self.emoji_id))
         self.app.add_handler(CommandHandler("vless", self.nav_command))
         self.app.add_handler(CommandHandler("reports", self.nav_command))
@@ -90,22 +95,32 @@ class GuardianBot(QualityUI):
             await app.bot.set_my_commands([
                 BotCommand("menu", "منوی اصلی"), BotCommand("speed", "تست سرعت"),
                 BotCommand("vless", "مدیریت VLESS"), BotCommand("reports", "گزارش سرعت"),
-                BotCommand("gemini", "تست Gemini"), BotCommand("stop", "توقف تست"),
+                BotCommand("gemini", "تست Gemini"), BotCommand("schedule", "زمان‌بندی"),
+                BotCommand("stop", "توقف تست"),
                 BotCommand("cancel", "لغو فرم")])
         except Exception:
             log.warning("Telegram command menu unavailable")
         # No full VLESS URI, subscription secret, password, or Google cookie is logged.
         for admin_id in self.admin_ids:
             try:
-                await app.bot.send_message(
-                    chat_id=admin_id,
-                    text="🛡 Gemini Guardian آماده است. از منوی ثابت پایین استفاده کنید.",
-                    reply_markup=main_keyboard()
-                )
+                await self.send_navigation(app.bot, admin_id,
+                    "🛡 Gemini Guardian آماده است. از منوی ثابت پایین استفاده کنید.")
             except Exception:
                 # Each admin must press Start first; one unavailable chat must
                 # not prevent other administrators from using the bot.
                 log.info("Startup message unavailable for admin %d; send /start first.", admin_id)
+
+    async def send_navigation(self, bot, chat_id, text):
+        kb=main_keyboard()
+        try:
+            await bot.send_message(chat_id=chat_id,text=text,reply_markup=kb)
+        except BadRequest:
+            if not has_custom(kb):
+                raise
+            # A real send tests permission; sticker lookup alone cannot.
+            disable_custom()
+            await bot.send_message(chat_id=chat_id,text=text,reply_markup=main_keyboard())
+            log.warning("Custom emoji rejected; standard emoji enabled")
 
     async def schedule_tick(self, context: ContextTypes.DEFAULT_TYPE):
         if self.manager:
@@ -133,15 +148,22 @@ class GuardianBot(QualityUI):
                 return
             except Exception:
                 pass
-        await update.effective_chat.send_message(
-            text, reply_markup=keyboard, parse_mode="HTML",
-            disable_web_page_preview=True)
+        try:
+            await update.effective_chat.send_message(
+                text, reply_markup=keyboard, parse_mode="HTML",
+                disable_web_page_preview=True)
+        except BadRequest:
+            if not has_custom(keyboard):
+                raise
+            disable_custom()
+            await update.effective_chat.send_message(text,reply_markup=plain_markup(keyboard),
+                parse_mode="HTML",disable_web_page_preview=True)
 
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self.allowed(update):
             return
         clear_navigation(context)
-        await update.effective_chat.send_message("🛡 منوی ثابت مدیریت فعال است.", reply_markup=main_keyboard())
+        await self.send_navigation(context.bot,update.effective_chat.id,"🛡 منوی ثابت مدیریت فعال است.")
         await self.home(update)
 
     async def nav_command(self, update, context):
@@ -149,7 +171,7 @@ class GuardianBot(QualityUI):
             return
         command = update.message.text.split()[0].split("@")[0].lstrip("/")
         action = {"quality": "quality_home", "speed": "quality_home", "vless": "profile_list",
-                  "reports": "latest_quality", "gemini": "gemini_home", "stop": "stop"}.get(command)
+                  "reports": "latest_quality", "gemini": "gemini_home", "schedule":"schedule_menu", "stop": "stop"}.get(command)
         if action:
             return await self.navigate(update, context, action)
 
@@ -189,9 +211,9 @@ class GuardianBot(QualityUI):
             f"📡 اشتراک فعال: {sum(s['enabled'] for s in subs)}\n\n"
             "بخش موردنظر را انتخاب کنید.",
             markup([("🚀 تست سرعت", "q:home"), ("✨ تست Gemini", "g:home")],
-                   [("🔗 مدیریت VLESS", "v:list:0"), ("📡 مدیریت Subscription", "s:list:0")],
                    [("📊 گزارش سرعت", "q:latest"), ("📋 گزارش Gemini", "reports")],
-                   [("⚙️ تنظیمات", "settings:home"), ("📋 وضعیت سیستم", "status")],
+                   [("📅 زمان‌بندی", "sched:home"), ("⚙️ تنظیمات", "settings:home")],
+                   [("📋 وضعیت سیستم", "status")],
                    [("🛑 توقف تست", "run:stop")]))
 
     async def gemini_home(self, update):
@@ -201,15 +223,28 @@ class GuardianBot(QualityUI):
                                [("✨ انتخاب VLESS", "test:g:vless:0"), ("✨ انتخاب اشتراک", "test:g:subscription:0")],
                                [("✨ چند منبع انتخابی", "pick:all:0")],
                                [("📋 آخرین گزارش Gemini", "reports"), ("📚 تاریخچه Gemini", "reports:history")],
-                               [("⚙️ تنظیمات Gemini", "settings:0"), ("📅 زمان‌بندی Gemini", "schedule")],
-                               [("🔐 ورود به Google", "login")],
+                               [("📅 زمان‌بندی Gemini", "schedule")],
                                [("🛑 توقف تست", "run:stop"), ("🏠 منوی اصلی", "home")]))
 
     async def settings_menu(self, update):
         await self.view(update, "⚙️ <b>تنظیمات</b>\n\nتنظیمات هر آزمون مستقل است.",
-                        markup([("🚀 تنظیمات تست سرعت", "q:settings:0")],
-                               [("✨ تنظیمات Gemini", "settings:0")],
+                        markup([("🔗 مدیریت VLESS", "v:list:0"), ("📡 مدیریت Subscription", "s:list:0")],
+                               [("⚙️ تنظیمات تست سرعت", "q:settings:0"), ("⚙️ تنظیمات Gemini", "settings:0")],
+                               [("🔐 ورود به Google", "login")],
                                [("🏠 منوی اصلی", "home")]))
+
+    async def schedule_menu(self, update):
+        speed=self.store.quality_settings()
+        interval=int(self.store.get("SCHEDULE_MINUTES"))
+        def state(value):
+            return f"هر {value} دقیقه" if value else "خاموش"
+        await self.view(update,"📅 <b>زمان‌بندی خودکار</b>\n\n"
+                        f"✨ Gemini: {state(interval)}\n\n"
+                        "🚀 تست سرعت\n"+"\n".join(f"{m.title()}: {state(speed[m+'_interval'])}" for m in ("quick","standard","deep"))+
+                        "\n\nمنابع و فاصله هر بخش مستقل هستند.",
+                        markup([("✨ زمان‌بندی Gemini","schedule")],
+                               [("🚀 زمان‌بندی تست سرعت","q:schedule")],
+                               [("🏠 منوی اصلی","home")]))
 
     async def test_sources(self, update, kind, scope, page=0):
         items = [(key,name) for key,name in active_sources(self.store).items()
@@ -283,7 +318,7 @@ class GuardianBot(QualityUI):
                   f"v:view:{p['id']}")] for p in visible]
         await self.view(update, f"🔗 <b>مدیریت کانفیگ‌های VLESS</b>\nتعداد: {len(items)}",
                         markup(*rows, nav, [("➕ افزودن کانفیگ", "v:add")],
-                               [("🏠 منوی اصلی", "home")]))
+                               [("🔙 تنظیمات", "settings:home"), ("🏠 منوی اصلی", "home")]))
 
     async def profile_view(self, update, pid):
         p = self.store.profile(pid)
@@ -328,7 +363,7 @@ class GuardianBot(QualityUI):
                         "پورت‌ها از خود کانفیگ‌های اشتراک خوانده می‌شوند.",
                         markup(*rows, nav, [("➕ افزودن لینک اشتراک", "s:add")],
                                [("🔄 تازه‌سازی همه اشتراک‌های فعال", "s:refreshall")],
-                               [("🏠 منوی اصلی", "home")]))
+                               [("🔙 تنظیمات", "settings:home"), ("🏠 منوی اصلی", "home")]))
 
     def subscription(self, sid):
         sub = next((s for s in self.store.list_subscriptions() if s["id"] == sid), None)
@@ -407,7 +442,8 @@ class GuardianBot(QualityUI):
                      [("🔙 بازگشت", "schedule" if scheduled else "g:home")]])
         await self.view(update,
             f"{'📅' if scheduled else '✨'} <b>انتخاب منابع</b>\n"
-            f"تعداد انتخاب‌شده: {len(selected)}\nبرای انتخاب چند مورد روی نام‌ها بزنید.",
+            f"تعداد انتخاب‌شده: {len(selected)}\nبرای انتخاب چند مورد روی نام‌ها بزنید."+
+            ("\n\nانتخاب فعلی:\n"+("\n".join("• "+html.escape(short(active_sources(self.store).get(k,k),48)) for k in selected[:20]) or "هیچ منبعی") if scheduled else ""),
             markup(*rows))
 
     async def schedule(self, update):
@@ -417,12 +453,12 @@ class GuardianBot(QualityUI):
                  "subscription": "همه Subscription"}.get(scope)
         if title is None:
             title = "، ".join(names.get(k, f"{k} (حذف/غیرفعال)") for k in scope.split(","))
-        await self.view(update, "📅 <b>زمان‌بندی</b>\n\n"
+        await self.view(update, "✨ <b>زمان‌بندی Gemini</b>\n\n"
                         f"فاصله اجرا: {self.store.get('SCHEDULE_MINUTES')} دقیقه (۰ = خاموش)\n"
                         f"منابع: {html.escape(short(title, 500))}",
                         markup([("✏️ تغییر فاصله اجرا", "settings:edit:SCHEDULE_MINUTES")],
                                [("📅 انتخاب منابع", "spick:all:0")],
-                               [("🏠 منوی اصلی", "home")]))
+                               [("🔙 زمان‌بندی", "sched:home"), ("🏠 منوی اصلی", "home")]))
 
     async def start_scope(self, update, scope, port=None):
         await update.effective_chat.send_message("🧪 در حال آماده‌سازی خروجی‌های انتخاب‌شده…")
@@ -620,6 +656,9 @@ class GuardianBot(QualityUI):
             return await self.gemini_home(update)
         if action == "settings:home":
             return await self.settings_menu(update)
+        if action == "sched:home":
+            clear_navigation(context)
+            return await self.schedule_menu(update)
         if action.startswith("test:"):
             try:
                 _,kind,op,*args = action.split(":")
@@ -709,7 +748,10 @@ class GuardianBot(QualityUI):
             tag = (kind, scope)
             if context.user_data.get("selection_tag") != tag:
                 saved = self.store.schedule_scope() if kind == "spick" else ""
-                context.user_data["selected"] = saved.split(",") if saved and saved not in {"all", "vless", "subscription"} else []
+                names=active_sources(self.store)
+                context.user_data["selected"] = ([k for k in names if saved=="all" or
+                    (saved=="vless" and k.startswith("v")) or (saved=="subscription" and k.startswith("s"))]
+                    if saved in {"all","vless","subscription"} else [k for k in saved.split(",") if k in names])
                 context.user_data["selection_tag"] = tag
             return await self.picker(update, context, scope, page, kind == "spick")
         if kind == "choose":
@@ -832,8 +874,8 @@ class GuardianBot(QualityUI):
         if not await self.allowed(update):
             return
         value = (update.message.text or "").strip()
-        if value in NAVIGATION or value in LEGACY_NAVIGATION:
-            return await self.navigate(update, context, NAVIGATION.get(value) or LEGACY_NAVIGATION[value])
+        if value in NAVIGATION or value in LEGACY_NAVIGATION or value in NAV_ALIASES:
+            return await self.navigate(update, context, NAVIGATION.get(value) or LEGACY_NAVIGATION.get(value) or NAV_ALIASES[value])
         pending = context.user_data.get("pending")
         if not pending:
             return await self.home(update)

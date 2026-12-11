@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from PIL import Image
 from guardian.visual_reports import quality_images, gemini_images, pages
 from guardian.quality import DEFAULTS
-from guardian.bot import GuardianBot, main_keyboard, NAVIGATION
+from guardian.bot import GuardianBot, main_keyboard, NAVIGATION, NAV_ALIASES
 
 
 class ChartsTest(unittest.TestCase):
@@ -37,7 +37,7 @@ class ChartsTest(unittest.TestCase):
     def test_persistent_menu(self):
         keyboard=main_keyboard()
         self.assertTrue(keyboard.is_persistent)
-        self.assertEqual({button.text for row in keyboard.keyboard for button in row},set(NAVIGATION))
+        self.assertEqual({NAVIGATION.get(button.text) or NAV_ALIASES[button.text] for row in keyboard.keyboard for button in row},set(NAVIGATION.values()))
 
 
 class NavigationTest(unittest.IsolatedAsyncioTestCase):

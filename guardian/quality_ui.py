@@ -65,7 +65,7 @@ class QualityUI:
                         keyboard([("🚀 تست همه خروجی‌ها", "q:mode:all")],
                                  [("🚀 انتخاب VLESS", "test:q:vless:0"), ("🚀 انتخاب اشتراک", "test:q:subscription:0")],
                                  [("🚀 تست منابع انتخابی", "q:pick:all:0")],
-                                 [("⚙️ تنظیمات تست سرعت", "q:settings:0"), ("📅 زمان‌بندی تست سرعت", "q:schedule")],
+                                 [("📅 زمان‌بندی تست سرعت", "q:schedule")],
                                  [("📊 گزارش سرعت", "q:latest"), ("📈 تاریخچه سرعت", "q:history")],
                                  [("⏹ توقف تست", "run:stop"), ("🏠 منوی اصلی", "home")]))
 
@@ -90,8 +90,10 @@ class QualityUI:
             context.user_data["qselected"] = []
             if scheduling:
                 saved = self.store.quality_settings()["scope"]
-                if saved not in {"all", "vless", "subscription"}:
-                    context.user_data["qselected"] = saved.split(",")
+                names=active_sources(self.store)
+                context.user_data["qselected"] = ([k for k in names if saved=="all" or
+                    (saved=="vless" and k.startswith("v")) or (saved=="subscription" and k.startswith("s"))]
+                    if saved in {"all","vless","subscription"} else [k for k in saved.split(",") if k in names])
         selected = context.user_data["qselected"]
         prefix = f"q:{'spick' if scheduling else 'pick'}:{scope}"
         visible, nav = self.page_rows(items, page, prefix)
@@ -109,7 +111,8 @@ class QualityUI:
             buttons += [[("🚀 تست همه این بخش", f"q:mode:{scope}")],
                         [("🚀 تست انتخاب‌شده‌ها", "q:mode:selected")]]
         buttons += [nav, [("🔙 بازگشت", "q:schedule" if scheduling else "q:home")]]
-        await self.view(update, f"<b>انتخاب منابع تست سرعت</b>\nانتخاب‌شده: {len(selected)}",
+        await self.view(update, f"<b>انتخاب منابع تست سرعت</b>\nانتخاب‌شده: {len(selected)}"+
+                        ("\n\nانتخاب فعلی:\n"+("\n".join("• "+escape(active_sources(self.store).get(k,k)[:48]) for k in selected[:20]) or "هیچ منبعی") if scheduling else ""),
                         keyboard(*buttons))
 
     async def quality_settings_panel(self, update, page):
@@ -120,7 +123,7 @@ class QualityUI:
         buttons = [[(f"✏️ {LABELS[k]}", f"q:edit:{k}")] for k in visible]
         await self.view(update, "⚙️ <b>تنظیمات پایدار تست سرعت</b>\n\n"+lines+
                         "\n\nMB = ۱٬۰۰۰٬۰۰۰ بایت. تنظیمات جدید از اجرای بعدی اعمال می‌شوند.",
-                        keyboard(*buttons, nav, [("🔙 بازگشت", "q:home")]))
+                        keyboard(*buttons, nav, [("🔙 تنظیمات", "settings:home"), ("🏠 منوی اصلی","home")]))
 
     async def quality_schedule_panel(self, update):
         s = self.store.quality_settings()
@@ -132,7 +135,7 @@ class QualityUI:
                         "\n".join(f"{m.title()}: {s[m+'_interval']} دقیقه" for m in MODES)+
                         "\n۰ یعنی خاموش؛ حداقل فاصله فعال ۳۰ دقیقه.\nمنابع: "+escape(scope[:500]),
                         keyboard(*[[(f"✏️ فاصله {m.title()}", f"q:edit:{m}_interval")] for m in MODES],
-                                 [("📅 انتخاب منابع", "q:spick:all:0")], [("🔙 بازگشت", "q:home")]))
+                                 [("📅 انتخاب منابع", "q:spick:all:0")], [("🔙 زمان‌بندی", "sched:home"), ("🏠 منوی اصلی","home")]))
 
     async def quality_report(self, update, rid, sort="seq", page=0, source="all"):
         run = self.store.quality_run(rid)

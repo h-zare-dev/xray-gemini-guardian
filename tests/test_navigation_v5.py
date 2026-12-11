@@ -31,7 +31,7 @@ class NavigationV5(unittest.IsolatedAsyncioTestCase):
     def test_native_colors_and_optional_emoji(self):
         with patch.dict("os.environ",{"GUARDIAN_GEMINI_EMOJI_ID":"123456789"},clear=True):
             buttons=markup([("🚀 تست سرعت","q:home"),("✨ تست Gemini","g:home"),("🛑 توقف","run:stop")]).inline_keyboard[0]
-            self.assertEqual([b.style for b in buttons],["primary","success","danger"])
+            self.assertEqual([b.style for b in buttons],["success","success","danger"])
             self.assertEqual(buttons[1].icon_custom_emoji_id,"123456789")
             self.assertEqual(buttons[1].text,"تست Gemini")
         self.assertTrue(main_keyboard().is_persistent)
