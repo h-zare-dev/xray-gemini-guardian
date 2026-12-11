@@ -26,7 +26,7 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(by_action["g:home"].style,"success")
             self.assertEqual(by_action["q:latest"].style,"primary")
             self.assertEqual(by_action["reports"].style,"primary")
-            self.assertIsNone(by_action["settings:home"].style)
+            self.assertEqual(by_action["settings:home"].style,"primary")
             self.assertEqual(by_action["run:stop"].style,"danger")
             await bot.settings_menu(None)
             actions=[b.callback_data for row in bot.view.call_args.args[2].inline_keyboard for b in row]
@@ -58,13 +58,13 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
     async def test_custom_emoji_fallback(self):
         bot=GuardianBot.__new__(GuardianBot)
         api=SimpleNamespace(send_message=AsyncMock(side_effect=[BadRequest("emoji"),None]))
-        with patch("guardian.telegram_ui._custom_enabled",True), patch.dict("os.environ",{},clear=True):
+        with patch("guardian.telegram_ui._custom_enabled",True), patch.dict("os.environ",{"GUARDIAN_CUSTOM_EMOJI":"1"},clear=True):
             await bot.send_navigation(api,123,"test")
             self.assertEqual(api.send_message.await_count,2)
             self.assertFalse(any(b.icon_custom_emoji_id for row in api.send_message.call_args.kwargs["reply_markup"].keyboard for b in row))
 
     def test_public_icons_and_fallback(self):
-        with patch("guardian.telegram_ui._custom_enabled",True),patch.dict("os.environ",{},clear=True):
+        with patch("guardian.telegram_ui._custom_enabled",True),patch.dict("os.environ",{"GUARDIAN_CUSTOM_EMOJI":"1"},clear=True):
             keyboard=markup([("✨ تست Gemini","g:home"),("🚀 تست سرعت","q:home")])
             self.assertEqual(keyboard.inline_keyboard[0][0].icon_custom_emoji_id,"5309976928285915263")
             self.assertEqual(keyboard.inline_keyboard[0][1].icon_custom_emoji_id,"5080559991744627388")

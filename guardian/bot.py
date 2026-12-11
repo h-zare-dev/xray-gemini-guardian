@@ -39,17 +39,18 @@ NAVIGATION = {
     "🚀 تست سرعت": "quality_home",
     "✨ تست جمنای": "gemini_home",
     "📊 گزارش سرعت": "latest_quality",
-    "📋 گزارش جمنای": "reports",
+    "📊 گزارش جمنای": "reports",
     "📅 زمان‌بندی": "schedule_menu",
     "⚙️ تنظیمات": "settings_menu",
-    "📋 وضعیت سیستم": "status",
+    "🖥 وضعیت سیستم": "status",
     "🛑 توقف تست": "stop",
 }
 LEGACY_NAVIGATION = {"🧪 تست کیفیت": "quality_home", "📊 گزارش کیفیت": "latest_quality",
                      "⏹ توقف تست": "stop", "🔗 مدیریت کانفیگ‌ها": "profile_list",
                      "📡 مدیریت اشتراک‌ها": "subscription_list"}
 LEGACY_NAVIGATION.update({"🔗 مدیریت VLESS":"profile_list","📡 مدیریت Subscription":"subscription_list",
-                          "✨ تست Gemini":"gemini_home","تست Gemini":"gemini_home","📋 گزارش Gemini":"reports","گزارش Gemini":"reports"})
+                          "✨ تست Gemini":"gemini_home","تست Gemini":"gemini_home","📋 گزارش Gemini":"reports","گزارش Gemini":"reports",
+                          "📋 گزارش جمنای":"reports","📋 وضعیت سیستم":"status"})
 NAV_ALIASES = {strip_icon(label): action for label,action in NAVIGATION.items()}
 
 
@@ -223,9 +224,9 @@ class GuardianBot(V6UI, QualityUI):
             f"📡 اشتراک فعال: {sum(s['enabled'] for s in subs)}\n\n"
             "بخش موردنظر را انتخاب کنید.",
             markup([("🚀 تست سرعت", "q:home"), ("✨ تست جمنای", "g:home")],
-                   [("📊 گزارش سرعت", "q:latest"), ("📋 گزارش جمنای", "reports")],
+                   [("📊 گزارش سرعت", "q:latest"), ("📊 گزارش جمنای", "reports")],
                    [("📅 زمان‌بندی", "sched:home"), ("⚙️ تنظیمات", "settings:home")],
-                   [("📋 وضعیت سیستم", "status")],
+                   [("🖥 وضعیت سیستم", "status")],
                    [("🛑 توقف تست", "run:stop")]))
 
     async def gemini_home(self, update):
