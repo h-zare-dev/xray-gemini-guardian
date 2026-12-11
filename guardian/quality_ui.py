@@ -13,6 +13,8 @@ from .quality import (MODES, DEFAULTS, BOUNDS, quality_line, fmt, grade,
 from .profiles import active_sources
 from .visual_reports import quality_images
 from .telegram_ui import markup as keyboard
+from .ui_v6 import Q_GROUPS
+from .report_menu import report_buttons
 
 LABELS = {
     "quick_samples": "Quick: تعداد نمونه HTTPS",
@@ -55,19 +57,14 @@ def sorted_quality(rows, key):
 
 class QualityUI:
     async def quality_home(self, update):
-        s = self.store.quality_settings()
-        runs = self.store.quality_runs(1)
-        await self.view(update, "🚀 <b>تست سرعت</b>\n\n"
-                        "بدون Chrome؛ از مسیر VLESS انتخابی.\n"
-                        f"آخرین گزارش: #{runs[0]['id'] if runs else '—'}\n"
-                        f"سقف حجم هر اجرا: {s['max_run_mb']} MB\n"
-                        "Quick بدون انتقال حجیم؛ Standard و Deep شامل سرعت و UDP.",
-                        keyboard([("🚀 تست همه خروجی‌ها", "q:mode:all")],
-                                 [("🚀 انتخاب VLESS", "test:q:vless:0"), ("🚀 انتخاب اشتراک", "test:q:subscription:0")],
-                                 [("🚀 تست منابع انتخابی", "q:pick:all:0")],
-                                 [("📅 زمان‌بندی تست سرعت", "q:schedule")],
-                                 [("📊 گزارش سرعت", "q:latest"), ("📈 تاریخچه سرعت", "q:history")],
-                                 [("⏹ توقف تست", "run:stop"), ("🏠 منوی اصلی", "home")]))
+        s=self.store.quality_settings()
+        await self.view(update,"🚀 <b>تست سرعت</b>\n\nمنبع یا پورت موردنظر را انتخاب کنید.\n"
+                        f"سقف حجم هر اجرا: {s['max_run_mb']} MB",
+                        keyboard([("🚀 تست همه","q:mode:all")],
+                                 [("🚀 انتخاب کانفیگ","test:q:vless:0"),("🚀 انتخاب اشتراک","test:q:subscription:0")],
+                                 [("🚀 انتخاب چند منبع","q:pick:all:0")],
+                                 [("🏠 منوی اصلی","home")]))
+
 
     async def quality_modes(self, update, scope, port=None):
         s = self.store.quality_settings()
@@ -105,7 +102,7 @@ class QualityUI:
                 row.append(("🚀 تست", f"q:mode:{key}"))
             buttons.append(row)
         if scheduling:
-            buttons += [[("📅 همه VLESS", "q:scope:vless"), ("📅 همه Subscription", "q:scope:subscription")],
+            buttons += [[("📅 همه کانفیگ‌ها", "q:scope:vless"), ("📅 همه اشتراک‌ها", "q:scope:subscription")],
                         [("📅 هر دو بخش", "q:scope:all")], [("✅ ذخیره انتخاب‌ها", "q:scope:selected")]]
         else:
             buttons += [[("🚀 تست همه این بخش", f"q:mode:{scope}")],
@@ -127,7 +124,7 @@ class QualityUI:
 
     async def quality_schedule_panel(self, update):
         s = self.store.quality_settings()
-        scope = {"all":"همه منابع", "vless":"همه VLESS", "subscription":"همه Subscription"}.get(s["scope"])
+        scope = {"all":"همه منابع", "vless":"همه کانفیگ‌ها", "subscription":"همه اشتراک‌ها"}.get(s["scope"])
         if scope is None:
             names = active_sources(self.store)
             scope = "، ".join(names.get(k,k+" (غیرفعال/حذف)") for k in s["scope"].split(","))
@@ -138,42 +135,40 @@ class QualityUI:
                                  [("📅 انتخاب منابع", "q:spick:all:0")], [("🔙 زمان‌بندی", "sched:home"), ("🏠 منوی اصلی","home")]))
 
     async def quality_report(self, update, rid, sort="seq", page=0, source="all"):
-        run = self.store.quality_run(rid)
+        run=self.store.quality_run(rid)
         if not run:
             raise ValueError("گزارش سرعت پیدا نشد.")
-        settings = json.loads(run["settings"])
-        rows = self.store.quality_rows(rid)
-        if source != "all":
-            rows = [r for r in rows if r["source_key"] == source]
-        rows = sorted_quality(rows, sort)
-        visible, nav = self.page_rows(rows, page, f"q:report:{rid}:{sort}:{source}", 4)
-        text = f"🚀 <b>گزارش سرعت #{rid}</b>\n"
-        text += f"نوع: {escape(run['mode'].upper())}\nوضعیت: {escape(run['state'])}\nشروع: {escape(run['started_at'])}\n"
-        text += f"خروجی‌های انتخاب‌شده: {len(rows)}\n"
-        text += escape(quality_summary(rows, settings)) + "\n\n"
-        for r in visible:
-            text += escape(quality_line(r, settings, run["mode"])) + "\n"
-            if r.get("reference_delta_ms") is not None:
-                text += "Δ DIRECT: "+fmt(r["reference_delta_ms"], "ms")+"\n"
-            if "reference_down_mbps" in r and run["mode"] != "quick":
-                text += ("DIRECT ↓ "+fmt(r.get("reference_down_mbps"),"Mbps")+"\nDIRECT ↑ "+
-                         fmt(r.get("reference_up_mbps"),"Mbps")+"\nDIRECT Loss "+
-                         fmt(r.get("reference_udp_loss_pct"),"%")+"\n")
-            text += "\n"
-        buttons = [[(f"{grade(r, settings)} 📈 {r['port']} | {r['source_name'][:18]}", f"q:trend:{rid}:{r['sequence']}")]
-                   for r in visible]
-        sort_buttons = [("Delay","delay"),("Jitter","jitter"),("Loss","loss"),("↓ Mbps","down"),("↑ Mbps","up")]
-        if run["mode"] == "quick":
-            sort_buttons = sort_buttons[:2]
-        buttons.extend([[(label,f"q:report:{rid}:{key}:{source}:0") for label,key in sort_buttons[:3]]])
-        if len(sort_buttons)>3:
-            buttons.append([(label,f"q:report:{rid}:{key}:{source}:0") for label,key in sort_buttons[3:]])
-        buttons.extend([
-                        [("🖼 نمودار تصویری", f"q:chart:{rid}:{source}"), ("📊 میله‌ای", f"q:bars:{rid}:{source}:0")],
-                        [("📋 ترتیب اجرا", f"q:report:{rid}:seq:{source}:0"), ("🔗 فیلتر منبع", f"q:filter:{rid}:0")],
-                        nav, [("📄 CSV", f"q:csv:{rid}"), ("📈 تاریخچه", "q:history")],
-                        [("🔙 بازگشت", "q:home")]])
-        await self.view(update, text, keyboard(*buttons))
+        settings=json.loads(run["settings"])
+        rows=self.store.quality_rows(rid)
+        text=(f"🚀 <b>گزارش سرعت #{rid}</b>\nنوع: {escape(run['mode'].upper())}\n"
+              f"وضعیت: {escape(run['state'])}\nشروع: {escape(run['started_at'])}\n"
+              f"تعداد: {len(rows)}\n\n"+escape(quality_summary(rows,settings)))
+        await self.view(update,text,report_buttons("q",rid,rows,settings))
+
+    async def quality_details(self,update,rid):
+        run=self.store.quality_run(rid)
+        if not run:
+            raise ValueError("گزارش پیدا نشد.")
+        settings=json.loads(run["settings"])
+        rows=self.store.quality_rows(rid)
+        chunks=[f"🚀 جزئیات سرعت #{rid}\n"]
+        for row in rows:
+            line=quality_line(row,settings,run["mode"])
+            if row.get("reference_delta_ms") is not None:
+                line+="\nΔ DIRECT: "+fmt(row["reference_delta_ms"],"ms")
+            if run["mode"]!="quick" and row.get("reference_down_mbps") is not None:
+                line+="\nDIRECT ↓ "+fmt(row.get("reference_down_mbps"),"Mbps")+"\nDIRECT ↑ "+fmt(row.get("reference_up_mbps"),"Mbps")
+            line=escape(line)+"\n\n"
+            if len(chunks[-1])+len(line)>3000:
+                chunks.append(f"🚀 جزئیات سرعت #{rid} — ادامه\n")
+            chunks[-1]+=line
+        back=keyboard([("🔙 بازگشت به گزارش",f"q:report:{rid}:seq:all:0")])
+        if len(chunks)==1:
+            return await self.view(update,chunks[0],back)
+        await self.view(update,chunks[0])
+        for i,chunk in enumerate(chunks[1:],1):
+            await update.effective_chat.send_message(chunk,parse_mode="HTML",reply_markup=back if i==len(chunks)-1 else None)
+
 
     async def quality_chart(self, update, rid, source):
         run = self.store.quality_run(rid)
@@ -211,7 +206,7 @@ class QualityUI:
         runs = self.store.quality_runs(20)
         rows = [[(f"#{r['id']} | {r['mode'].upper()} | {r['state']} | {r['total']} خروجی",
                   f"q:report:{r['id']}:seq:all:0")] for r in runs]
-        await self.view(update, "📈 <b>تاریخچه ۲۰ اجرای اخیر کیفیت</b>\n"
+        await self.view(update, "📈 <b>تاریخچه ۲۰ اجرای اخیر سرعت</b>\n"
                         + ("گزارشی موجود نیست." if not rows else "گزارش موردنظر را انتخاب کنید."),
                         keyboard(*rows,[("🔙 بازگشت","q:home")]))
 
@@ -302,7 +297,7 @@ class QualityUI:
             context.user_data.pop("qselected",None)
             return await self.quality_schedule_panel(update)
         if op == "settings":
-            return await self.quality_settings_panel(update,int(parts[2]))
+            return await self.grouped_settings(update,"q")
         if op == "edit":
             key = parts[2]
             if key not in DEFAULTS:
@@ -328,6 +323,8 @@ class QualityUI:
             return await self.quality_report(update,runs[0]["id"])
         if op == "history":
             return await self.quality_history(update)
+        if op == "details":
+            return await self.quality_details(update,int(parts[2]))
         if op == "report":
             return await self.quality_report(update,int(parts[2]),parts[3],int(parts[5]),parts[4])
         if op == "chart":
@@ -351,7 +348,8 @@ class QualityUI:
                 await update.effective_chat.send_message("✅ تنظیم ذخیره شد.")
                 if key.endswith("_interval"):
                     return await self.quality_schedule_panel(update)
-                return await self.quality_settings_panel(update,list(DEFAULTS).index(key)//7)
+                group=next((g for g,(_,keys) in Q_GROUPS.items() if key in keys),None)
+                return await self.grouped_settings(update,"q",group)
             if op == "ref":
                 pid = int(key)
                 self.store.set_quality_reference(pid,int(value))
