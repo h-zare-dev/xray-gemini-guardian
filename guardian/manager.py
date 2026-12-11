@@ -99,6 +99,9 @@ class RunManager:
                 else:
                     msg = await self.bot.send_message(chat_id=admin_id,text=text,reply_markup=report_markup([("🛑 توقف تست","run:stop")]) if not text.startswith("🏁") else None)
                     messages[admin_id]=msg.message_id
+            except BadRequest as exc:
+                if "message is not modified" not in str(exc).lower():
+                    messages.pop(admin_id,None)
             except Exception:
                 # A deleted/expired progress message is recreated next time.
                 messages.pop(admin_id,None)

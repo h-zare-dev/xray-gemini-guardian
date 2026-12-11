@@ -356,13 +356,14 @@ class GuardianBot(V6UI, QualityUI):
             f"🔗 <b>{html.escape(p['name'])}</b>\n\n"
             f"{'🟢 فعال' if p['enabled'] else '🔴 غیرفعال'}\n"
             f"🔑 لینک کانفیگ: ثبت شده\n🔌 پورت‌ها: {p['active']} فعال / {p['total']} کل\n"
-            f"📍 مرجع DIRECT: {self.store.quality_reference(pid) or 'ثبت نشده'}",
+            f"📍 مرجع DIRECT: {self.store.quality_reference(pid) or 'ثبت نشده'}\n"
+            "غیرفعال کردن فقط این منبع را از تست‌ها خارج می‌کند.",
             markup([("📍 تنظیم مرجع DIRECT", f"q:ref:{pid}")],
                    [("📋 مدیریت پورت‌ها", f"v:ports:{pid}:0")],
                    [("➕ افزودن پورت‌ها", f"v:append:{pid}"), ("🔄 جایگزینی پورت‌ها", f"v:replace:{pid}")],
                    [("🗑 حذف پورت‌ها", f"v:remove:{pid}")],
                    [("✏️ تغییر نام", f"v:name:{pid}"), ("🔑 تغییر لینک کانفیگ", f"v:uri:{pid}")],
-                   [("🔴 غیرفعال کردن" if p["enabled"] else "🟢 فعال کردن", f"v:toggle:{pid}")],
+                   [("🔴 غیرفعال کردن کانفیگ" if p["enabled"] else "🟢 فعال کردن کانفیگ", f"v:toggle:{pid}")],
                    [("🗑 حذف کانفیگ", f"v:confirmdelete:{pid}")],
                    [("🔙 بازگشت", "v:list:0"), ("🏠 منوی اصلی", "home")]))
 
@@ -408,10 +409,10 @@ class GuardianBot(V6UI, QualityUI):
             f"{'🟢 فعال' if s['enabled'] else '🔴 غیرفعال'}\n"
             f"🔗 کانفیگ‌های ذخیره‌شده: {s['nodes']}\n"
             f"آخرین تازه‌سازی: {html.escape(s['updated_at'] or '—')}\n"
-            "لینک حساس در پنل نمایش داده نمی‌شود.",
+            "غیرفعال کردن فقط این اشتراک را از تست‌ها خارج می‌کند.\nلینک حساس نمایش داده نمی‌شود.",
             markup([("📋 مشاهده کانفیگ‌های اشتراک", f"s:nodes:{sid}:0")],
                    [("🔄 تازه‌سازی", f"s:refresh:{sid}"), ("✏️ تغییر نام", f"s:name:{sid}")],
-                   [("🔴 غیرفعال کردن" if s["enabled"] else "🟢 فعال کردن", f"s:toggle:{sid}")],
+                   [("🔴 غیرفعال کردن اشتراک" if s["enabled"] else "🟢 فعال کردن اشتراک", f"s:toggle:{sid}")],
                    [("🗑 حذف اشتراک", f"s:confirmdelete:{sid}")],
                    [("🔙 بازگشت", "s:list:0"), ("🏠 منوی اصلی", "home")]))
 
@@ -557,8 +558,14 @@ class GuardianBot(V6UI, QualityUI):
             return await self.view(update,chunks[0],report_buttons("g",run["id"],rows))
         await self.view(update,chunks[0])
         for i,chunk in enumerate(chunks[1:],1):
-            await update.effective_chat.send_message(chunk,parse_mode="HTML",
-                reply_markup=report_buttons("g",run["id"],rows) if i==len(chunks)-1 else None)
+            kb=report_buttons("g",run["id"],rows) if i==len(chunks)-1 else None
+            try:
+                await update.effective_chat.send_message(chunk,parse_mode="HTML",reply_markup=kb)
+            except BadRequest:
+                if not has_custom(kb):
+                    raise
+                disable_custom()
+                await update.effective_chat.send_message(chunk,parse_mode="HTML",reply_markup=plain_markup(kb))
 
 
     async def report_sources(self, update, run_id, page):
@@ -573,12 +580,19 @@ class GuardianBot(V6UI, QualityUI):
         await self.view(update, "📊 <b>فیلتر گزارش بر اساس منبع</b>",
                         markup(*buttons, nav, [("📋 همه منابع", f"reports:list:{run_id}:all:0")]))
 
-    async def history(self, update: Update):
-        rows = [[(f"📊 #{r['id']} | {r['state']} | {r['completed']}/{r['total']}",
-                  f"reports:view:{r['id']}")] for r in self.store.history()]
-        rows.append([("🔙 آخرین گزارش", "reports")])
-        await self.view(update, "📚 <b>تاریخچه ده اجرای آخر</b>\nگزارش موردنظر را انتخاب کنید.",
-                        markup(*rows))
+    async def history(self, update: Update, page=0):
+        page=max(0,page)
+        runs=self.store.history(11,page*10)
+        rows=[[(f"📊 #{r['id']} · {r['started_at'][:10]} · {r['completed']}/{r['total']}",
+                f"reports:view:{r['id']}")] for r in runs[:10]]
+        nav=[]
+        if page:
+            nav.append(("◀️ قبلی",f"reports:history:{page-1}"))
+        if len(runs)>10:
+            nav.append(("بعدی ▶️",f"reports:history:{page+1}"))
+        await self.view(update,"📚 <b>تاریخچه جمنای</b>\nگزارش موردنظر را انتخاب کنید.",
+                        markup(*rows,nav,[("🔙 آخرین گزارش","reports"),("🏠 منوی اصلی","home")]))
+
 
     async def send_csv(self, update: Update, run_id: int | None = None):
         run = self.store.run(run_id) if run_id else self.store.latest_run()
@@ -594,7 +608,7 @@ class GuardianBot(V6UI, QualityUI):
         document.name = f"guardian-run-{run['id']}.csv"
         await update.effective_chat.send_document(
             document=document, filename=document.name,
-            caption=f"📊 Gemini Guardian #{run['id']}")
+            caption=f"📊 گزارش جمنای #{run['id']}")
 
     async def send_latest_photo(self, update: Update, run_id: int | None = None,
                                 sequence: int | None = None):
@@ -720,8 +734,8 @@ class GuardianBot(V6UI, QualityUI):
             return await self.home(update)
         if action == "reports":
             return await self.reports(update)
-        if action == "reports:history":
-            return await self.history(update)
+        if action == "reports:history" or action.startswith("reports:history:"):
+            return await self.history(update,int(action.rsplit(":",1)[1]) if action.count(":")==2 else 0)
         if action.startswith("reports:sources:"):
             _, _, rid, page = action.split(":")
             return await self.report_sources(update, int(rid), int(page))

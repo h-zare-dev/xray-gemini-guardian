@@ -202,13 +202,19 @@ class QualityUI:
             text += escape(r["source_name"]+"\n"+quality_compact(r, settings, run["mode"], scale))+"\n\n"
         await self.view(update, text, keyboard(nav,[("🔙 گزارش",f"q:report:{rid}:seq:{source}:0")]))
 
-    async def quality_history(self, update):
-        runs = self.store.quality_runs(20)
-        rows = [[(f"#{r['id']} | {r['mode'].upper()} | {r['state']} | {r['total']} خروجی",
-                  f"q:report:{r['id']}:seq:all:0")] for r in runs]
-        await self.view(update, "📈 <b>تاریخچه ۲۰ اجرای اخیر سرعت</b>\n"
-                        + ("گزارشی موجود نیست." if not rows else "گزارش موردنظر را انتخاب کنید."),
-                        keyboard(*rows,[("🔙 بازگشت","q:home")]))
+    async def quality_history(self, update, page=0):
+        page=max(0,page)
+        runs=self.store.quality_runs(11,page*10)
+        rows=[[(f"#{r['id']} · {r['mode'].upper()} · {r['started_at'][:10]} · {r['total']} پورت",
+                 f"q:report:{r['id']}:seq:all:0")] for r in runs[:10]]
+        nav=[]
+        if page:
+            nav.append(("◀️ قبلی",f"q:history:{page-1}"))
+        if len(runs)>10:
+            nav.append(("بعدی ▶️",f"q:history:{page+1}"))
+        await self.view(update,"📚 <b>تاریخچه سرعت</b>\n"+("گزارش موردنظر را انتخاب کنید." if rows else "گزارشی موجود نیست."),
+                        keyboard(*rows,nav,[("🔙 آخرین گزارش","q:latest"),("🏠 منوی اصلی","home")]))
+
 
     async def quality_filter(self, update, rid, page):
         names = {}
@@ -322,7 +328,7 @@ class QualityUI:
                 return await self.quality_history(update)
             return await self.quality_report(update,runs[0]["id"])
         if op == "history":
-            return await self.quality_history(update)
+            return await self.quality_history(update,int(parts[2]) if len(parts)>2 else 0)
         if op == "details":
             return await self.quality_details(update,int(parts[2]))
         if op == "report":

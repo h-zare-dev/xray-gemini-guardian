@@ -68,7 +68,7 @@ def progress_message(index: int, target, result, counts: Counter, total: int) ->
     name = (f"{source} | {target.name}" if source and source != target.name else str(target.name))[:120]
     detail = str(result.detail).replace("\n", " ")[:130]
     return (
-        f"✨ تست Gemini\n{icon} [{index}/{total} | {pct}%]\n"
+        f"✨ تست جمنای\n{icon} [{index}/{total} | {pct}%]\n"
         f"🔹 منبع: {name}\nپورت: {target.port}\n"
         f"نتیجه: {result.status}\nتلاش: {result.attempts}\n"
         f"{detail}\n\n"

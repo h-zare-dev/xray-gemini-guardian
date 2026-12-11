@@ -136,9 +136,9 @@ class QualityStore:
         with self.connect() as db:
             db.execute("UPDATE quality_runs SET state=?,finished_at=? WHERE id=?", (state, now(), rid))
 
-    def quality_runs(self, limit=20):
+    def quality_runs(self, limit=20, offset=0):
         with self.connect() as db:
-            return [dict(r) for r in db.execute("SELECT * FROM quality_runs ORDER BY id DESC LIMIT ?", (limit,))]
+            return [dict(r) for r in db.execute("SELECT * FROM quality_runs ORDER BY id DESC LIMIT ? OFFSET ?", (limit,offset))]
 
     def quality_run(self, rid):
         with self.connect() as db:

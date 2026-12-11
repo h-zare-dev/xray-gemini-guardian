@@ -197,10 +197,10 @@ class Store(ProfileStore, QualityStore):
             r = db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
             return dict(r) if r else None
 
-    def history(self, limit: int = 10):
+    def history(self, limit: int = 10, offset: int = 0):
         with self.connect() as db:
             return [dict(r) for r in db.execute(
-                "SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,))]
+                "SELECT * FROM runs ORDER BY id DESC LIMIT ? OFFSET ?", (limit,offset))]
 
     def results(self, run_id: int, limit: int = 1000):
         with self.connect() as db:
